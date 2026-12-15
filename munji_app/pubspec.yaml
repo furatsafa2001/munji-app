@@ -45,6 +45,7 @@ dependencies:
     sdk: flutter
   flutter_blue_plus: ^2.3.12
   permission_handler: ^12.0.1
+  flutter_litert: 4.4.0
 
 dev_dependencies:
   flutter_test:
@@ -72,6 +73,7 @@ flutter:
     - assets/images/heart.webp
     - assets/fonts/Tajawal-Regular.ttf
     - assets/fonts/Tajawal-Bold.ttf
+    - assets/models/quality_gate.tflite
 
   # Arabic UI font (the theme already asks for 'Tajawal'), and the PDF
   # report loads the same files. OFL licence in assets/fonts/OFL.txt.
