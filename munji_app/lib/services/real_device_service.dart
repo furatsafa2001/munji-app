@@ -8,23 +8,11 @@ import 'package:permission_handler/permission_handler.dart';
 import 'background_monitor.dart';
 import 'device_config.dart';
 import 'device_service.dart';
+import 'ecg_packet.dart';
 
-/// One ECG packet, unpacked.
-class EcgPacket {
-  const EcgPacket({
-    required this.sequence,
-    required this.samples,
-    required this.receivedAt,
-  });
-
-  /// Firmware's counter. Gaps mean packets were dropped over the air.
-  final int sequence;
-
-  /// Signed 16-bit samples, oldest first.
-  final List<int> samples;
-
-  final DateTime receivedAt;
-}
+// EcgPacket moved to ecg_packet.dart (no Flutter import, so tests can parse
+// packets); re-exported so every file that imports this one still sees it.
+export 'ecg_packet.dart' show EcgPacket;
 
 /// Which electrodes have lost skin contact. See [DeviceConfig] for the bits.
 class LeadStatus {
@@ -587,15 +575,13 @@ class RealMunjiDeviceService implements MunjiDeviceService {
 
   /// Unpack one 18-byte ECG packet: uint16 sequence, then 8 int16 samples.
   void _onEcgPacket(List<int> bytes) {
-    if (bytes.length < DeviceConfig.expectedPacketBytes) {
+    final unpacked = EcgPacket.unpack(bytes);
+    if (unpacked == null) {
       debugPrint('[ble] short ECG packet: ${bytes.length} bytes');
       return;
     }
 
-    final data = ByteData.sublistView(Uint8List.fromList(bytes));
-    final endian = DeviceConfig.littleEndian ? Endian.little : Endian.big;
-
-    final sequence = data.getUint16(0, endian);
+    final sequence = unpacked.sequence;
 
     // Firmware counts up and wraps at 16 bits. A jump means the radio dropped
     // packets — worth surfacing, since gaps in an ECG matter clinically.
@@ -610,19 +596,10 @@ class RealMunjiDeviceService implements MunjiDeviceService {
     _lastSequence = sequence;
     _packetsReceived++;
 
-    final samples = <int>[];
-    for (var i = 0; i < DeviceConfig.samplesPerPacket; i++) {
-      final offset =
-          DeviceConfig.headerBytes + (i * DeviceConfig.bytesPerSample);
-      samples.add(DeviceConfig.signedSamples
-          ? data.getInt16(offset, endian)
-          : data.getUint16(offset, endian));
-    }
-
     if (!_ecg.isClosed) {
       _ecg.add(EcgPacket(
         sequence: sequence,
-        samples: samples,
+        samples: unpacked.samples,
         receivedAt: DateTime.now(),
       ));
     }
