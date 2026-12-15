@@ -5,17 +5,18 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/ai/ai_input.dart';
+import 'package:munji_app/ai/stream_filter.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
 /// The AI port against munji-ai's golden file: the patch's Bluetooth packets
-/// of every case through the app's own parser, and the answers written to
-/// port.json for munji-ai's checker.
+/// of every case through the app's own parser and the AI path's filter, and
+/// the answers written to port.json for munji-ai's checker.
 ///
 ///   flutter test test/ai_port/app_golden_port_test.dart
 ///
 /// then, in munji-ai with its .venv active (-B: no .pyc written there):
 ///
-///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded
+///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter
 ///
 /// (APP: this app's folder, munji_app.)
 ///
@@ -24,7 +25,7 @@ import 'package:munji_app/services/ecg_packet.dart';
 /// MUNJI_CASES     case names, comma-separated (default: every case)
 /// MUNJI_PORT_OUT  where port.json goes (default: build/ai_port/port.json)
 ///
-/// Stages so far: decoded.
+/// Stages so far: decoded, filter.
 void main() {
   final env = Platform.environment;
   final goldenFile = File(env['MUNJI_GOLDEN'] ??
@@ -71,6 +72,29 @@ void main() {
     expect(only.difference(names), isEmpty);
   });
 
+  test("the filter's constants are the golden file's, bit for bit", () {
+    final spec = golden['filter'] as Map<String, dynamic>;
+    expect(StreamFilter.blockSamples, spec['block_samples'],
+        reason: 'block_samples');
+    expect(StreamFilter.lookaheadSamples, spec['lookahead_samples'],
+        reason: 'lookahead_samples');
+    for (final (key, ours) in [
+      ('sos', StreamFilter.sos),
+      ('zi', StreamFilter.zi),
+    ]) {
+      final theirs = (spec[key] as List).cast<List>();
+      expect(ours.length, theirs.length, reason: '$key: rows');
+      for (var r = 0; r < ours.length; r++) {
+        expect(ours[r].length, theirs[r].length, reason: '$key[$r]: length');
+        for (var k = 0; k < ours[r].length; k++) {
+          final g = (theirs[r][k] as num).toDouble();
+          expect(_bits(ours[r][k]), _bits(g),
+              reason: '$key[$r][$k]: ${ours[r][k]}, the golden file $g');
+        }
+      }
+    }
+  });
+
   for (final c in cases) {
     final name = c['name'] as String;
 
@@ -81,10 +105,15 @@ void main() {
       final receivedAt = DateTime.utc(2026, 12, 15);
 
       final decoded = <double>[];
+      final everyMv = <double>[];
+      final filter = StreamFilter();
+      final filtered = <double>[];
       final ai = AiInput((first, mv) {
         for (var i = 0; i < mv.length; i++) {
           if ((first + i) % every == 0) decoded.add(mv[i]);
         }
+        everyMv.addAll(mv);
+        filtered.addAll(filter.push(mv));
       });
 
       var read = 0;
@@ -111,9 +140,13 @@ void main() {
           receivedAt: receivedAt,
         ));
       }
+      filtered.addAll(filter.flush()); // the case's end
 
       port[name] = {
         'decoded': {'samples': ai.count, 'mv': decoded},
+        'filter': [
+          for (var i = 0; i < filtered.length; i += every) filtered[i],
+        ],
       };
 
       // 1. the parser refused no notification
@@ -127,8 +160,55 @@ void main() {
       expect(wraps, read > wrapAt ? [wrapAt] : isEmpty,
           reason: 'where the sequence wraps');
       expect(ai.gaps, 0, reason: 'gaps counted');
+      // 4. one filtered sample for every sample in, and as many filter
+      //    values as the golden file has
+      expect(filtered.length, ai.count, reason: 'filtered samples');
+      expect((port[name]!['filter'] as List).length,
+          ((c['expected'] as Map)['filter'] as List).length,
+          reason: 'filter values');
+      // 5. every filtered sample finite: port.json writes one that is not as
+      //    null, and the checker's tolerance does not catch a null
+      expect(filtered.indexWhere((v) => !v.isFinite), -1,
+          reason: 'first filtered sample not finite');
+      // 6. the same to the bit whatever the size of each push: 37 samples
+      //    at a time, then the whole case at once on the same filter after
+      //    reset(), against the packets' 8 at a time above
+      final all = Float64List.fromList(everyMv);
+      final perPacket = Float64List.fromList(filtered);
+      final again = StreamFilter();
+      expect(_firstDifference(_run(again, all, 37), perPacket), -1,
+          reason: '37 at a time: first sample that differs');
+      again.reset();
+      expect(_firstDifference(_run(again, all, all.length), perPacket), -1,
+          reason: 'the whole case after reset(): first sample that differs');
     });
   }
+}
+
+/// [mv] pushed [size] samples at a time, then flushed: every sample out.
+Float64List _run(StreamFilter filter, Float64List mv, int size) {
+  final out = <double>[];
+  for (var at = 0; at < mv.length; at += size) {
+    out.addAll(filter
+        .push(Float64List.sublistView(mv, at, math.min(at + size, mv.length))));
+  }
+  out.addAll(filter.flush());
+  return Float64List.fromList(out);
+}
+
+/// A double's 64 bits: -0.0 and 0.0 differ, a NaN is equal to itself.
+int _bits(double v) => (ByteData(8)..setFloat64(0, v)).getInt64(0);
+
+/// The first sample where [a] and [b] differ in any bit, or the shorter's
+/// length when one is longer; -1 when they are the same.
+int _firstDifference(Float64List a, Float64List b) {
+  final x = Int64List.sublistView(a);
+  final y = Int64List.sublistView(b);
+  final n = math.min(x.length, y.length);
+  for (var i = 0; i < n; i++) {
+    if (x[i] != y[i]) return i;
+  }
+  return x.length == y.length ? -1 : n;
 }
 
 /// JSON has no NaN or infinity: a number that is not finite is not known,
