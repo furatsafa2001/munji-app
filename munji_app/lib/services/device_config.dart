@@ -148,9 +148,10 @@ class DeviceConfig {
 
   /// Shows the "Live readings" link on the device screen once connected.
   /// It opens an engineer view of the raw stream (waveform, beats, HRV,
-  /// electrodes, battery, packet loss). Set to false before release to
-  /// patients.
-  static const bool showLiveReadings = false;
+  /// electrodes, battery, packet loss, and the link numbers of BleBench).
+  /// Off in every build unless it is built with
+  /// --dart-define=MUNJI_BENCH=true, so no patient build can show it.
+  static const bool showLiveReadings = bool.fromEnvironment('MUNJI_BENCH');
 
   // ── Derived ──────────────────────────────────────────────────────────────
 
