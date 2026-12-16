@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../ai/ble_bench.dart';
 import 'background_monitor.dart';
 import 'device_config.dart';
 import 'device_service.dart';
@@ -122,6 +122,12 @@ class RealMunjiDeviceService implements MunjiDeviceService {
   int _packetsReceived = 0;
   int get packetsReceived => _packetsReceived;
 
+  /// The engineer's link numbers for the live readings screen, beside
+  /// [droppedPackets]: the AI path's reading of the same events
+  /// ([BleBench]). Only in a bench build ([DeviceConfig.showLiveReadings]);
+  /// null in any other, so none of it runs there.
+  final BleBench? bench = DeviceConfig.showLiveReadings ? BleBench() : null;
+
   DateTime? _connectedAt;
 
   /// When the current link came up, or null while not connected. The
@@ -156,6 +162,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
   /// Device status flags, see DeviceConfig.chargingCharacteristicUuid.
   void _onCharging(List<int> v) {
     if (v.isEmpty) return;
+    bench?.status(v.first);
     final f = v.first;
     final charging = (f & 0x01) != 0;
     final full = (f & 0x02) != 0;
@@ -470,12 +477,16 @@ class RealMunjiDeviceService implements MunjiDeviceService {
       // A new link may restart the firmware's counter. Without this reset the
       // first packet after a reconnect reads as thousands of dropped ones.
       _lastSequence = null;
+      // The bench keeps its last sequence: it is what counts the packets
+      // lost while the link was down (ble_packets.py, PacketStream).
+      bench?.connected();
 
       await _connSub?.cancel();
       _connSub = device.connectionState.listen((s) {
         if (s == BluetoothConnectionState.disconnected) {
           debugPrint('[ble] disconnected — retrying');
           _connectedAt = null;
+          bench?.disconnected();
           _emit(_state.copyWith(phase: DevicePhase.reconnecting));
           Future.delayed(const Duration(seconds: 3), () {
             if (_state.phase == DevicePhase.reconnecting) connect();
@@ -609,6 +620,8 @@ class RealMunjiDeviceService implements MunjiDeviceService {
       _lastSeenEmit = now;
       _emit(_state.copyWith(lastSeen: now));
     }
+
+    bench?.packet(bytes);
   }
 
   /// Electrode contact. Byte 0 carries the flags; 1 means detached.
@@ -623,6 +636,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
     _lastLeads = status;
     if (!_leads.isClosed) _leads.add(status);
     if (changed) debugPrint('[ble] leads attached: ${status.allAttached}');
+    bench?.lead(bytes.first);
   }
 
   /// One beat: BPM x 10, RR ms, RMSSD x 10, all uint16 little-endian.

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../ai/ble_bench.dart';
 import '../services/device_config.dart';
 import '../services/device_service.dart';
 import '../services/real_device_service.dart';
@@ -143,6 +144,7 @@ class _LiveReadingsScreenState extends State<LiveReadingsScreen> {
 
   void _reset() {
     _s.resetCounters();
+    _s.bench?.reset();
     _hrv.clear();
     setState(() {});
   }
@@ -166,6 +168,78 @@ class _LiveReadingsScreenState extends State<LiveReadingsScreen> {
 
   bool _fresh(DateTime? at, int seconds) =>
       at != null && DateTime.now().difference(at).inSeconds <= seconds;
+
+  /// Hours, minutes and seconds of [seconds]; a clock that went back shows
+  /// as negative.
+  String _span(double seconds) {
+    final sign = seconds < 0 ? '-' : '';
+    final s = seconds.abs().floor();
+    final h = s ~/ 3600;
+    final m = (s % 3600) ~/ 60;
+    final ss = (s % 60).toString().padLeft(2, '0');
+    return h > 0
+        ? '$sign$h:${m.toString().padLeft(2, '0')}:$ss'
+        : '$sign$m:$ss';
+  }
+
+  String _hms(DateTime at) => [at.hour, at.minute, at.second]
+      .map((v) => v.toString().padLeft(2, '0'))
+      .join(':');
+
+  /// The bench build's link numbers ([BleBench]), under the app's own
+  /// dropped packets.
+  List<Widget> _benchRows(BleBench b, double expectedRate) {
+    final expected = expectedRate.toStringAsFixed(3);
+    final gaps = b.lastGaps;
+    return [
+      _Row(
+        label: t.arrived,
+        value: '${b.packets}',
+        note: b.refused == 0 ? t.arrivedNote : t.refused(b.refused),
+        status: b.refused == 0 ? _Status.none : _Status.warn,
+      ),
+      _Row(
+        label: t.lostByRule,
+        value: '${b.lostPackets}',
+        note: 'lost_packets',
+        status: b.lostPackets == 0 ? _Status.ok : _Status.warn,
+      ),
+      _Row(label: t.gaps, value: '${b.gaps}'),
+      _Row(label: t.duplicates, value: '${b.duplicates}'),
+      _Row(label: t.newMeasurements, value: '${b.newMeasurements}'),
+      _Row(
+        label: t.sinceReset,
+        value: _span(b.sinceResetSeconds),
+        note: t.stopwatch,
+      ),
+      _Row(
+        label: t.sinceReset,
+        value: _span(b.sinceResetWallSeconds),
+        note: t.phoneClock,
+      ),
+      _Row(
+        label: t.deviceRate,
+        value: _num(b.deviceRate, 3),
+        note: '${t.stopwatch}. ${t.expected(expected)}',
+      ),
+      _Row(
+        label: t.deviceRate,
+        value: _num(b.deviceRateWall, 3),
+        note: '${t.phoneClock}. ${t.expected(expected)}',
+      ),
+      _Row(
+        label: t.lastGaps(BleBench.lastGapsKept),
+        value: gaps.isEmpty ? t.none : '',
+      ),
+      for (final g in gaps)
+        _Row(
+          label: _hms(g.at),
+          value: '${g.packets} · ${g.cause.name}',
+          note: t.gapNote,
+          mono: true,
+        ),
+    ];
+  }
 
   // ── build ────────────────────────────────────────────────────────────────
 
@@ -195,6 +269,7 @@ class _LiveReadingsScreenState extends State<LiveReadingsScreen> {
 
     final leads = _leads;
     final battery = _state.battery;
+    final bench = _s.bench;
 
     return Scaffold(
       backgroundColor: MunjiColors.bg,
@@ -404,6 +479,7 @@ class _LiveReadingsScreenState extends State<LiveReadingsScreen> {
               note: t.ofReceived(_s.packetsReceived),
               status: _s.droppedPackets == 0 ? _Status.ok : _Status.warn,
             ),
+            if (bench != null) ..._benchRows(bench, expectedRate),
             _Row(
               label: t.peakToPeak,
               value: _peakToPeakMv == null ? '–' : '${_num(_peakToPeakMv, 2)} mV',
@@ -820,6 +896,24 @@ class _T {
   String expected(String v) => ar ? 'المتوقع $v' : 'Expected $v';
   String get dropped => ar ? 'حزم مفقودة' : 'Dropped packets';
   String ofReceived(int n) => ar ? 'من أصل $n مستلمة' : 'Of $n received';
+  String get arrived => ar ? 'حزم وصلت' : 'Packets arrived';
+  String get arrivedNote => ar
+      ? 'حسب قاعدة الانقطاع، بدون المكررة'
+      : 'By the gap rule, duplicates not counted';
+  String refused(int n) =>
+      ar ? 'رُفضت $n (ليست 18 بايت)' : '$n refused (not 18 bytes)';
+  String get lostByRule => ar ? 'حزم ضائعة حسب القاعدة' : 'Lost by the rule';
+  String get gaps => ar ? 'انقطاعات' : 'Gaps';
+  String get duplicates => ar ? 'حزم مكررة' : 'Duplicates';
+  String get newMeasurements => ar ? 'قياسات جديدة' : 'New measurements';
+  String get sinceReset => ar ? 'منذ آخر تصفير' : 'Since the last reset';
+  String get stopwatch => 'Stopwatch';
+  String get phoneClock => ar ? 'ساعة الجوال' : 'Phone clock';
+  String get deviceRate =>
+      ar ? 'حزم الجهاز في الثانية' : 'Device packets per second';
+  String lastGaps(int n) => ar ? 'آخر $n انقطاعات' : 'Last $n gaps';
+  String get none => ar ? 'لا يوجد' : 'None';
+  String get gapNote => ar ? 'الحزم الضائعة والسبب' : 'Packets lost, and why';
   String get peakToPeak => ar ? 'المدى آخر ثانيتين' : 'Peak to peak, last 2 s';
   String get peakToPeakNote => ar
       ? 'QRS عادة بين 0.5 و3 mV'
