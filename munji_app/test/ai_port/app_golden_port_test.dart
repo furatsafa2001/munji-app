@@ -7,20 +7,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_litert/native.dart' show Interpreter;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/ai/ai_input.dart';
+import 'package:munji_app/ai/beat_segmenter.dart';
+import 'package:munji_app/ai/beat_windows.dart';
 import 'package:munji_app/ai/gate_frames.dart';
 import 'package:munji_app/ai/quality_gate.dart';
 import 'package:munji_app/ai/stream_filter.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
 /// The AI port against munji-ai's golden file: the patch's Bluetooth packets
-/// of every case through the app's own parser, the AI path's filter and the
-/// quality gate, and the answers written to port.json for munji-ai's checker.
+/// of every case through the app's own parser, the AI path's filter, the
+/// quality gate and the beat model, and the answers written to port.json for
+/// munji-ai's checker.
 ///
 ///   flutter test test/ai_port/app_golden_port_test.dart
 ///
 /// then, in munji-ai with its .venv active (-B: no .pyc written there):
 ///
-///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate
+///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate beat
 ///
 /// (APP: this app's folder, munji_app.)
 ///
@@ -28,13 +31,15 @@ import 'package:munji_app/services/ecg_packet.dart';
 ///                    (default: munji-ai beside this repository's folder)
 /// MUNJI_GATE_GOLDEN  the gate model's own golden file, beside the model
 ///                    (default: quality_gate_golden.json beside MUNJI_GOLDEN)
+/// MUNJI_BEAT_GOLDEN  the beat model's own golden file, beside the model
+///                    (default: beat_segmenter_golden.json beside MUNJI_GOLDEN)
 /// MUNJI_NUMPY_BLOCKS a folder with numpy's gate inputs (manifest.json,
 ///                    blocks_in.f64, blocks_out.f32) to check normalize
 ///                    against bit for bit; that test is skipped without it
 /// MUNJI_CASES        case names, comma-separated (default: every case)
 /// MUNJI_PORT_OUT     where port.json goes (default: build/ai_port/port.json)
 ///
-/// Stages so far: decoded, filter, gate.
+/// Stages so far: decoded, filter, gate, beat.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the model
   final env = Platform.environment;
@@ -42,6 +47,8 @@ void main() {
       '../../../munji-ai/exports/app_reference_golden.json');
   final gateGoldenFile = File(env['MUNJI_GATE_GOLDEN'] ??
       '${goldenFile.parent.path}/quality_gate_golden.json');
+  final beatGoldenFile = File(env['MUNJI_BEAT_GOLDEN'] ??
+      '${goldenFile.parent.path}/beat_segmenter_golden.json');
   final numpyBlocks = env['MUNJI_NUMPY_BLOCKS'];
   final outFile = File(env['MUNJI_PORT_OUT'] ?? 'build/ai_port/port.json');
   // A port.json from an earlier run must never be checked as this run's:
@@ -64,6 +71,9 @@ void main() {
   final input = golden['input'] as Map<String, dynamic>;
   final packetBytes = input['packet_bytes'] as int;
   final every = golden['filter_every'] as int;
+  final fs = golden['fs'] as int;
+  // the margin under which two classes nearly tie at a sample
+  final tie = ((golden['tolerances'] as Map)['margin'] as num).toDouble();
   final cases = (golden['cases'] as List)
       .cast<Map<String, dynamic>>()
       .where((c) => only.isEmpty || only.contains(c['name']))
@@ -77,8 +87,10 @@ void main() {
   final framesOf = <String, List<GateFrame>>{};
 
   late QualityGate gate;
+  late BeatSegmenter beat;
   setUpAll(() async {
     gate = await QualityGate.fromAsset();
+    beat = await BeatSegmenter.fromAsset();
     // the runtime that loaded, as its library reports itself
     // ignore: avoid_print
     print('the gate runs on LiteRT ${Interpreter.version} '
@@ -87,6 +99,7 @@ void main() {
 
   tearDownAll(() {
     gate.close();
+    beat.close();
     outFile.parent.createSync(recursive: true);
     outFile.writeAsStringSync(jsonEncode(_jsonReady({'cases': port})));
     // ignore: avoid_print
@@ -168,6 +181,96 @@ void main() {
         ' (tolerance $tolerance)');
   });
 
+  test("the beat asset is munji-ai's exports/beat_segmenter.tflite, byte for byte",
+      () async {
+    final data = await rootBundle.load(BeatSegmenter.asset);
+    final ours =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final theirs =
+        File('${beatGoldenFile.parent.path}/beat_segmenter.tflite')
+            .readAsBytesSync();
+    expect(ours.length, theirs.length, reason: 'bytes');
+    var first = -1;
+    for (var i = 0; i < ours.length && first < 0; i++) {
+      if (ours[i] != theirs[i]) first = i;
+    }
+    expect(first, -1, reason: 'first byte that differs');
+  });
+
+  test('the beat post-processing on its own: postprocess_cases', () {
+    final g =
+        jsonDecode(beatGoldenFile.readAsStringSync()) as Map<String, dynamic>;
+    expect(g['output_order'], BeatPost.classes, reason: 'output_order');
+    expect(g['min_region_samples'], BeatPost.minRegionSamples,
+        reason: 'min_region_samples');
+    final pc = (g['postprocess_cases'] as List).cast<Map<String, dynamic>>();
+    expect(pc, isNotEmpty, reason: 'postprocess_cases');
+    for (final p in pc) {
+      final mask = Uint8List.fromList([
+        for (final r in (p['runs'] as List).cast<List>())
+          for (var k = 0; k < (r[1] as int); k++) r[0] as int,
+      ]);
+      expect(mask.length, p['length'], reason: '${p['why']}: length');
+      expect(_beatList(BeatPost.events(BeatPost.cleanMask(mask))),
+          p['expected_beats'],
+          reason: p['why'] as String);
+    }
+    // ignore: avoid_print
+    print('the beat post-processing on its own: ${pc.length} of ${pc.length} '
+        'cases the same');
+  });
+
+  test('the beat model on its own: beat_segmenter_golden.json', () {
+    final g =
+        jsonDecode(beatGoldenFile.readAsStringSync()) as Map<String, dynamic>;
+    final bc = (g['cases'] as List).cast<Map<String, dynamic>>();
+    expect(bc, isNotEmpty, reason: 'cases');
+    var samples = 0, nearTie = 0, nearTieDiffer = 0, beatsDiffer = 0;
+    final tiedWindows = <int>[];
+    var least = double.infinity;
+    for (final c in bc) {
+      final window = c['window'] as int;
+      final input = Float32List.fromList([
+        for (final v in c['input'] as List) (v as num).toDouble(),
+      ]);
+      final probs = beat.run(input);
+      final mask = BeatPost.argmax(probs);
+      final gaps = BeatPost.gaps(probs);
+      final expectedMask = (c['expected_mask'] as List).cast<int>();
+      expect(mask.length, expectedMask.length, reason: 'window $window: mask');
+      var tied = false;
+      for (var i = 0; i < mask.length; i++) {
+        samples++;
+        if (gaps[i] < least) least = gaps[i];
+        final near = gaps[i] < tie;
+        if (near) {
+          nearTie++;
+          tied = true;
+        }
+        if (mask[i] != expectedMask[i]) {
+          // a class may change only where two classes nearly tie
+          expect(near, isTrue,
+              reason: 'window $window, sample $i: class ${mask[i]}, expected '
+                  '${expectedMask[i]}, gap ${gaps[i]} (not under $tie)');
+          nearTieDiffer++;
+        }
+      }
+      if (tied) tiedWindows.add(window);
+      final beats = _beatList(BeatPost.events(BeatPost.cleanMask(mask)));
+      if (!_sameJson(beats, c['expected_beats'])) {
+        expect(tied, isTrue,
+            reason: 'window $window: the beats differ with no near tie');
+        beatsDiffer++;
+      }
+    }
+    // ignore: avoid_print
+    print('the beat model on its own: ${bc.length} windows, $samples samples; '
+        '$nearTie samples where the two largest are under $tie apart, '
+        '$nearTieDiffer of them of another class, in windows $tiedWindows; '
+        '$beatsDiffer windows whose beats differ; smallest gap '
+        '${least.toStringAsExponential(2)}');
+  });
+
   for (final c in cases) {
     final name = c['name'] as String;
 
@@ -183,9 +286,12 @@ void main() {
       final filtered = <double>[];
       final framer = GateFramer();
       final frames = <GateFrame>[];
+      final windower = BeatWindower();
+      final windows = <BeatWindow>[];
       void take(Float64List y) {
         filtered.addAll(y);
         frames.addAll(framer.push(y));
+        windows.addAll(windower.push(y));
       }
 
       final ai = AiInput((first, mv) {
@@ -224,6 +330,8 @@ void main() {
       final gateRows = [
         for (final f in frames) [f.start, gate.run(f.input)],
       ];
+      final p5 = [for (final r in gateRows) r[1] as double];
+      final beatRows = [for (final w in windows) _beatRow(beat, w, p5, fs)];
 
       port[name] = {
         'decoded': {'samples': ai.count, 'mv': decoded},
@@ -231,6 +339,7 @@ void main() {
           for (var i = 0; i < filtered.length; i += every) filtered[i],
         ],
         'gate': gateRows,
+        'beat': beatRows,
       };
       filteredOf[name] = Float64List.fromList(filtered);
       framesOf[name] = frames;
@@ -300,6 +409,59 @@ void main() {
               reason: '$size at a time: frame $b, first value that differs');
         }
       }
+      // 10. one beat row for every 20 s window ending on the 10 s grid, as
+      //     many as the golden file has, at the same t; each window is the
+      //     filtered samples [start, end), bit for bit
+      const w = BeatWindower.windowSamples, st = BeatWindower.strideSamples;
+      final expectedBeat = (c['expected'] as Map)['beat'] as List;
+      expect(windows.length, ai.count < w ? 0 : (ai.count - w) ~/ st + 1,
+          reason: 'beat rows');
+      expect(beatRows.length, expectedBeat.length,
+          reason: "beat rows, the golden file's");
+      for (var k = 0; k < windows.length; k++) {
+        expect(windows[k].start, k * st, reason: 'beat window $k: start');
+        expect(windows[k].end, k * st + w, reason: 'beat window $k: end');
+        expect(beatRows[k]['t'], (expectedBeat[k] as Map)['t'],
+            reason: "beat row $k: t, the golden file's");
+        expect(
+            _firstDifference(windows[k].samples,
+                Float64List.sublistView(perPacket, k * st, k * st + w)),
+            -1,
+            reason: 'beat window $k: first sample not the filtered one');
+      }
+      // 11. every mean finite (port.json writes one that is not as null);
+      //     the margin there only when the model ran, and finite then
+      for (var k = 0; k < beatRows.length; k++) {
+        final r = beatRows[k];
+        final mean = r['mean'] as double?;
+        final margin = r['margin'] as double?;
+        expect(mean != null && mean.isFinite, isTrue,
+            reason: 'beat row $k: mean $mean');
+        expect(margin != null, r['usable'],
+            reason: 'beat row $k: margin $margin, usable ${r['usable']}');
+        expect(margin == null || margin.isFinite, isTrue,
+            reason: 'beat row $k: margin $margin');
+      }
+      // 12. the beat windows the same to the bit whatever the size of each
+      //     push: the filtered samples 37 at a time, then the whole case on
+      //     the same BeatWindower after reset()
+      for (final size in [37, perPacket.length]) {
+        windower.reset();
+        final refed = <BeatWindow>[];
+        for (var at = 0; at < perPacket.length; at += size) {
+          refed.addAll(windower.push(Float64List.sublistView(
+              perPacket, at, math.min(at + size, perPacket.length))));
+        }
+        expect(refed.length, windows.length,
+            reason: '$size at a time: beat windows');
+        for (var k = 0; k < windows.length; k++) {
+          expect(refed[k].start, windows[k].start,
+              reason: '$size at a time: beat window $k start');
+          expect(_firstDifference(refed[k].samples, windows[k].samples), -1,
+              reason: '$size at a time: beat window $k, first value that '
+                  'differs');
+        }
+      }
     });
   }
 
@@ -359,6 +521,41 @@ void main() {
           ? 'MUNJI_NUMPY_BLOCKS not set (numpy_gate_blocks.py makes the folder)'
           : false);
 }
+
+/// One beat window's row, as munji-ai's app_reference.py _beat_window and
+/// export/app_golden.py answers write it: t (the window's end, s), usable,
+/// the beats ([sample from the case's start, class]), mean (the window's
+/// mean P(usable)) and margin (the beat model's smallest argmax margin; null
+/// when the model did not run). The model runs only on a usable window.
+Map<String, Object?> _beatRow(
+    BeatSegmenter model, BeatWindow w, List<double> p5, int fs) {
+  final judged = BeatPost.judge(p5, w.start, w.end);
+  var beats = <List<Object>>[];
+  double? margin;
+  if (judged.usable) {
+    final probs = model.run(GateFramer.normalize(w.samples));
+    beats = [
+      for (final e
+          in BeatPost.events(BeatPost.cleanMask(BeatPost.argmax(probs))))
+        [w.start + e.centre, e.name],
+    ];
+    margin = BeatPost.margin(probs);
+  }
+  return {
+    't': w.end / fs,
+    'usable': judged.usable,
+    'beats': beats,
+    'mean': judged.mean,
+    'margin': margin,
+  };
+}
+
+/// Beats as the golden files write them: [[sample, class], ...].
+List<List<Object>> _beatList(List<BeatEvent> events) =>
+    [for (final e in events) [e.centre, e.name]];
+
+/// The same once written as JSON.
+bool _sameJson(Object? a, Object? b) => jsonEncode(a) == jsonEncode(b);
 
 /// Values compared to the bit: how many, how many the same, and the largest
 /// |difference| and float32 ULPs among the others.
