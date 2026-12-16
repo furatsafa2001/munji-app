@@ -18,8 +18,10 @@ class GateFrame {
 /// - Each block alone through [normalize], then to float32.
 ///
 /// One frame comes out per block, in order, whatever the size of each push.
-/// A new stream starts from a new GateFramer or [reset]. When the AI path
-/// starts a new stream (after a gap, for one) is not decided yet.
+/// A new stream starts from a new GateFramer or [reset]. A gap does not
+/// reset it: as app_reference.py, the filter starts again after a gap, a
+/// block with a sample missing runs no model, and the sample numbering
+/// goes on (lib/ai/ai_timeline.dart). reset() is for a new session only.
 class GateFramer {
   /// QLEN in app_reference.py.
   static const int blockSamples = 1250;

@@ -11,9 +11,14 @@ import '../services/ecg_packet.dart';
 ///
 /// Missing samples are never filled. CaptureBuffer holds the last sample
 /// over a gap for the 30-second recording, which is for display only; on
-/// the AI path a flat line would read as a pause. What the AI path does
-/// with a gap is not decided yet, so here a gap is only counted ([gaps]):
-/// the samples after it are numbered on from the ones before it.
+/// the AI path a flat line would read as a pause. The rule for a gap is
+/// decided (app_reference.py, "Gaps and new measurements"; in Dart
+/// lib/ai/ai_timeline.dart): missing samples keep their place on the
+/// timeline and are never filled, the filter starts again after a gap, a
+/// block or window with a sample missing runs no model, and the numbering
+/// goes on. AiInput is version 1's way in, with no gap: here a gap is
+/// only counted ([gaps]) and the samples after it are numbered on from
+/// the ones before it.
 ///
 /// The Python reference: munji_ai/inference/ble_packets.py (to_mv) and the
 /// golden file's "decoded" stage (exports/app_reference_golden.json).
