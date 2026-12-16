@@ -11,19 +11,21 @@ import 'package:munji_app/ai/beat_segmenter.dart';
 import 'package:munji_app/ai/beat_windows.dart';
 import 'package:munji_app/ai/gate_frames.dart';
 import 'package:munji_app/ai/quality_gate.dart';
+import 'package:munji_app/ai/shockable_net.dart';
 import 'package:munji_app/ai/stream_filter.dart';
+import 'package:munji_app/services/device_config.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
 /// The AI port against munji-ai's golden file: the patch's Bluetooth packets
 /// of every case through the app's own parser, the AI path's filter, the
-/// quality gate and the beat model, and the answers written to port.json for
-/// munji-ai's checker.
+/// quality gate, the beat model and ShockableNet, and the answers written to
+/// port.json for munji-ai's checker.
 ///
 ///   flutter test test/ai_port/app_golden_port_test.dart
 ///
 /// then, in munji-ai with its .venv active (-B: no .pyc written there):
 ///
-///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate beat
+///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate beat shockable
 ///
 /// (APP: this app's folder, munji_app.)
 ///
@@ -33,13 +35,18 @@ import 'package:munji_app/services/ecg_packet.dart';
 ///                    (default: quality_gate_golden.json beside MUNJI_GOLDEN)
 /// MUNJI_BEAT_GOLDEN  the beat model's own golden file, beside the model
 ///                    (default: beat_segmenter_golden.json beside MUNJI_GOLDEN)
+/// MUNJI_SHOCK_GOLDEN ShockableNet's own golden file, beside the model
+///                    (default: shockable_net_golden.json beside MUNJI_GOLDEN)
 /// MUNJI_NUMPY_BLOCKS a folder with numpy's gate inputs (manifest.json,
 ///                    blocks_in.f64, blocks_out.f32) to check normalize
 ///                    against bit for bit; that test is skipped without it
 /// MUNJI_CASES        case names, comma-separated (default: every case)
 /// MUNJI_PORT_OUT     where port.json goes (default: build/ai_port/port.json)
 ///
-/// Stages so far: decoded, filter, gate, beat.
+/// Stages so far: decoded, filter, gate, beat, shockable. In shockable, p_vt
+/// is null: the VF/VT namer the reference runs where p >= 0.56 is stage
+/// 7-2, so the checker gives DIFFERS on p_vt in the cases that have one
+/// (synthetic/vf and synthetic/noise).
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the model
   final env = Platform.environment;
@@ -49,6 +56,8 @@ void main() {
       '${goldenFile.parent.path}/quality_gate_golden.json');
   final beatGoldenFile = File(env['MUNJI_BEAT_GOLDEN'] ??
       '${goldenFile.parent.path}/beat_segmenter_golden.json');
+  final shockGoldenFile = File(env['MUNJI_SHOCK_GOLDEN'] ??
+      '${goldenFile.parent.path}/shockable_net_golden.json');
   final numpyBlocks = env['MUNJI_NUMPY_BLOCKS'];
   final outFile = File(env['MUNJI_PORT_OUT'] ?? 'build/ai_port/port.json');
   // A port.json from an earlier run must never be checked as this run's:
@@ -88,9 +97,11 @@ void main() {
 
   late QualityGate gate;
   late BeatSegmenter beat;
+  late ShockableNet shockable;
   setUpAll(() async {
     gate = await QualityGate.fromAsset();
     beat = await BeatSegmenter.fromAsset();
+    shockable = await ShockableNet.fromAsset();
     // the runtime that loaded, as its library reports itself
     // ignore: avoid_print
     print('the gate runs on LiteRT ${Interpreter.version} '
@@ -100,6 +111,7 @@ void main() {
   tearDownAll(() {
     gate.close();
     beat.close();
+    shockable.close();
     outFile.parent.createSync(recursive: true);
     outFile.writeAsStringSync(jsonEncode(_jsonReady({'cases': port})));
     // ignore: avoid_print
@@ -271,6 +283,51 @@ void main() {
         '${least.toStringAsExponential(2)}');
   });
 
+  test("the ShockableNet asset is munji-ai's exports/shockable_net.tflite, "
+      'byte for byte', () async {
+    final data = await rootBundle.load(ShockableNet.asset);
+    final ours =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final theirs = File('${shockGoldenFile.parent.path}/shockable_net.tflite')
+        .readAsBytesSync();
+    expect(ours.length, theirs.length, reason: 'bytes');
+    var first = -1;
+    for (var i = 0; i < ours.length && first < 0; i++) {
+      if (ours[i] != theirs[i]) first = i;
+    }
+    expect(first, -1, reason: 'first byte that differs');
+  });
+
+  test('ShockableNet on its own: shockable_net_golden.json', () {
+    final g =
+        jsonDecode(shockGoldenFile.readAsStringSync()) as Map<String, dynamic>;
+    final tolerance = ((golden['tolerances'] as Map)['p'] as num).toDouble();
+    expect(g['output_order'], ['p_shockable'], reason: 'output_order');
+    final sc = (g['cases'] as List).cast<Map<String, dynamic>>();
+    expect(sc.length, 20, reason: 'cases');
+    var worst = 0.0;
+    var at = '';
+    for (var i = 0; i < sc.length; i++) {
+      final input = Float32List.fromList([
+        for (final v in sc[i]['input'] as List) (v as num).toDouble(),
+      ]);
+      final expected = ((sc[i]['expected'] as List).single as num).toDouble();
+      final p = shockable.run(input);
+      expect(p.isFinite, isTrue, reason: 'case $i (${sc[i]['label']}): p $p');
+      final d = (p - expected).abs();
+      if (d > worst) {
+        worst = d;
+        at = 'case $i (${sc[i]['label']}): $p, expected $expected';
+      }
+      expect(d, lessThanOrEqualTo(tolerance),
+          reason: 'case $i (${sc[i]['label']}): $p, expected $expected');
+    }
+    // ignore: avoid_print
+    print('ShockableNet on its own: ${sc.length} cases, largest |p - '
+        'expected| ${worst.toStringAsExponential(2)}${at.isEmpty ? '' : ' at $at'}'
+        ' (tolerance $tolerance)');
+  });
+
   for (final c in cases) {
     final name = c['name'] as String;
 
@@ -288,10 +345,13 @@ void main() {
       final frames = <GateFrame>[];
       final windower = BeatWindower();
       final windows = <BeatWindow>[];
+      final shocker = ShockableWindower();
+      final shockWindows = <BeatWindow>[];
       void take(Float64List y) {
         filtered.addAll(y);
         frames.addAll(framer.push(y));
         windows.addAll(windower.push(y));
+        shockWindows.addAll(shocker.push(y));
       }
 
       final ai = AiInput((first, mv) {
@@ -332,6 +392,15 @@ void main() {
       ];
       final p5 = [for (final r in gateRows) r[1] as double];
       final beatRows = [for (final w in windows) _beatRow(beat, w, p5, fs)];
+      // [first, end) runs of packets with a lead off, as the app has them
+      // from the LEAD characteristic
+      final offRuns = [
+        for (final r in c['lead_off_packets'] as List)
+          [(r as List)[0] as int, r[1] as int],
+      ];
+      final shockRows = [
+        for (final w in shockWindows) _shockRow(shockable, w, p5, offRuns, fs),
+      ];
 
       port[name] = {
         'decoded': {'samples': ai.count, 'mv': decoded},
@@ -340,6 +409,7 @@ void main() {
         ],
         'gate': gateRows,
         'beat': beatRows,
+        'shockable': shockRows,
       };
       filteredOf[name] = Float64List.fromList(filtered);
       framesOf[name] = frames;
@@ -462,6 +532,38 @@ void main() {
                   'differs');
         }
       }
+      // 13. one ShockableNet row for every 5 s window ending on the 2.5 s
+      //     grid, as many as the golden file has, at the same t; each
+      //     window is the filtered samples [start, end), bit for bit; p
+      //     and mean finite, p_vt null (stage 7-2)
+      const sw = ShockableWindower.windowSamples;
+      const ss = ShockableWindower.strideSamples;
+      final expectedShock = (c['expected'] as Map)['shockable'] as List;
+      expect(shockWindows.length,
+          ai.count < sw ? 0 : (ai.count - sw) ~/ ss + 1,
+          reason: 'shockable rows');
+      expect(shockRows.length, expectedShock.length,
+          reason: "shockable rows, the golden file's");
+      for (var k = 0; k < shockWindows.length; k++) {
+        expect(shockWindows[k].start, k * ss,
+            reason: 'shockable window $k: start');
+        expect(shockWindows[k].end, k * ss + sw,
+            reason: 'shockable window $k: end');
+        expect(shockRows[k]['t'], (expectedShock[k] as Map)['t'],
+            reason: "shockable row $k: t, the golden file's");
+        expect(
+            _firstDifference(shockWindows[k].samples,
+                Float64List.sublistView(perPacket, k * ss, k * ss + sw)),
+            -1,
+            reason: 'shockable window $k: first sample not the filtered one');
+        final p = shockRows[k]['p'] as double;
+        final mean = shockRows[k]['mean'] as double?;
+        expect(p.isFinite, isTrue, reason: 'shockable row $k: p $p');
+        expect(mean != null && mean.isFinite, isTrue,
+            reason: 'shockable row $k: mean $mean');
+        expect(shockRows[k]['p_vt'], isNull,
+            reason: 'shockable row $k: p_vt');
+      }
     });
   }
 
@@ -547,6 +649,29 @@ Map<String, Object?> _beatRow(
     'beats': beats,
     'mean': judged.mean,
     'margin': margin,
+  };
+}
+
+/// One ShockableNet window's row, as munji-ai's app_reference.py _shockable
+/// and export/app_golden.py answers write it: t (the window's end, s), p
+/// (P(shockable); the model runs on every window, usable or not), p_vt
+/// (null: the VF/VT namer is stage 7-2), usable and mean (the gate's
+/// mean P(usable) against config.GATE_MIN_P["rhythm"]), and lead_off
+/// (true when a sample of the window came in a packet with a lead off;
+/// version 1 always reports the lead, so never null).
+Map<String, Object?> _shockRow(ShockableNet model, BeatWindow w,
+    List<double> p5, List<List<int>> offRuns, int fs) {
+  final judged =
+      BeatPost.judge(p5, w.start, w.end, line: BeatPost.rhythmLine);
+  const k = DeviceConfig.samplesPerPacket;
+  final leadOff = offRuns.any((r) => r[0] * k < w.end && r[1] * k > w.start);
+  return {
+    't': w.end / fs,
+    'p': model.run(GateFramer.normalize(w.samples)),
+    'p_vt': null,
+    'usable': judged.usable,
+    'lead_off': leadOff,
+    'mean': judged.mean,
   };
 }
 

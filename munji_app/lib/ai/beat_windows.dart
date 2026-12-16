@@ -81,6 +81,10 @@ class BeatPost {
   /// must reach for the beat model to run.
   static const double morphologyLine = 0.90;
 
+  /// config.GATE_MIN_P["rhythm"]: the line for ShockableNet's, the rate's
+  /// and RhythmNet's windows (app_reference.py _shockable).
+  static const double rhythmLine = 0.6;
+
   /// config.BEAT_CLASSES, the model's output order.
   static const List<String> classes = ['background', 'N', 'PAC', 'PVC'];
 
@@ -92,9 +96,15 @@ class BeatPost {
   /// gate's P(usable) of the blocks from start ~/ [blockSamples] to
   /// end ~/ [blockSamples] (end not in), as many as [p5] has. Usable when
   /// there is one or more, every one is finite, and their mean reaches
-  /// [morphologyLine]. The mean is summed in order, as numpy sums fewer than
-  /// eight values, then divided by their count.
-  static BeatUsable judge(List<double> p5, int start, int end) {
+  /// [line] ([morphologyLine], the beat model's, unless another is given).
+  /// The mean is summed in order, as numpy sums fewer than eight values,
+  /// then divided by their count.
+  static BeatUsable judge(
+    List<double> p5,
+    int start,
+    int end, {
+    double line = morphologyLine,
+  }) {
     final from = (start < 0 ? 0 : start) ~/ blockSamples;
     var to = end ~/ blockSamples;
     if (to > p5.length) to = p5.length;
@@ -106,7 +116,7 @@ class BeatPost {
       if (!p5[k].isFinite) finite = false;
     }
     final mean = sum / (to - from);
-    return BeatUsable(mean, finite && mean >= morphologyLine);
+    return BeatUsable(mean, finite && mean >= line);
   }
 
   /// The class of each sample: np.argmax over the last axis of the model's
