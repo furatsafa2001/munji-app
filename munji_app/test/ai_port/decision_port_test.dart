@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/ai/decision_layer.dart';
-import 'package:munji_app/ai/packet_stream.dart';
+import 'package:munji_app/ai/packet_stream.dart' show GapCause;
+import 'package:munji_app/ai/rate_rules.dart';
 
 /// The decision layer's port against munji-ai's decision_golden_v2.json: each
 /// case's calls, in order, on a new DecisionLayer, with no model and no
@@ -24,12 +25,14 @@ import 'package:munji_app/ai/packet_stream.dart';
 /// MUNJI_DL_OUT     where port_dl.json goes (default:
 ///                  build/ai_port/port_dl.json)
 ///
-/// Part 8-1: on_shockable and on_rhythm. Every other call gives [] here, so
-/// the checker gives DIFFERS at the first one of them that returned an alert
-/// in munji-ai. The calls of this part must give back munji-ai's rows: [t,
-/// kind, severity, source, at, caregiver, advice, audience, cause] (at: null
-/// for the decision layer's own; not compared, as the checker's _rows_no_at),
-/// t within 1e-6 s and every other field exactly.
+/// Parts 8-1 and 8-2: on_shockable, on_rhythm, on_rate, on_beat_check and
+/// flush. Every other call gives [] here, so the checker gives DIFFERS at
+/// the first one of them that returned an alert in munji-ai. The calls
+/// ported must give back munji-ai's rows: [t, kind, severity, source, at,
+/// caregiver, advice, audience, cause] (at: null for the decision layer's
+/// own; not compared, as the checker's _rows_no_at), t within 1e-6 s and
+/// every other field exactly. At the end of each case, the beat check's
+/// counts and the window counts must be those of munji-ai's report for it.
 void main() {
   final env = Platform.environment;
   final goldenFile = File(
@@ -56,9 +59,11 @@ void main() {
 
   // case name -> the alert rows of each call, in order
   final port = <String, List<List<List<Object?>>>>{};
-  // the calls of this part run, their alerts by kind, and those that differ
+  // the calls ported run, their alerts by kind, those that differ, and the
+  // beat check's counts over every case
   var ported = 0, differing = 0;
   final kinds = <String, int>{};
+  final beatCheck = <String, int>{};
 
   tearDownAll(() {
     outFile.parent.createSync(recursive: true);
@@ -84,6 +89,9 @@ void main() {
         final got = switch (method) {
           'on_shockable' => _onShockable(dl, args, kw),
           'on_rhythm' => _onRhythm(dl, args, kw),
+          'on_rate' => _onRate(dl, args, kw),
+          'on_beat_check' => _onBeatCheck(dl, args, kw),
+          'flush' => _flush(dl, args, kw),
           _ => null,
         };
         final r = got == null ? <List<Object?>>[] : _alertRows(got);
@@ -99,10 +107,33 @@ void main() {
           bad.add('call $i ($method): $r, expected ${call[3]}');
         }
       }
+      final counts = {...dl.beatCheckCounts, 'waiting': dl.waitingWindows};
+      for (final e in dl.beatCheckCounts.entries) {
+        beatCheck[e.key] = (beatCheck[e.key] ?? 0) + e.value;
+      }
       expect(
         bad,
         isEmpty,
         reason: '${bad.length} calls differ; the first: ${bad.take(3)}',
+      );
+      // munji-ai's report at the end of the case: the counts of the parts
+      // ported, which no later part changes
+      final report = c['report'] as Map<String, dynamic>;
+      expect(counts, report['beat_check'], reason: 'beat_check');
+      expect(dl.rhythmWindows, report['rhythm_windows'], reason: 'rhythm');
+      expect(dl.afWindows, report['af_windows'], reason: 'af_windows');
+      expect(dl.otherWindows, report['other_windows'], reason: 'other');
+      expect(dl.noDataWindows, report['no_data_windows'], reason: 'no_data');
+      expect(dl.leadOffWindows, report['lead_off_windows'], reason: 'lead');
+      expect(
+        dl.poorSignalWindows,
+        report['poor_signal_windows'],
+        reason: 'poor_signal_windows',
+      );
+      expect(
+        dl.rateReportWindows,
+        report['rate_report_windows'],
+        reason: 'rate_report_windows',
       );
     });
   }
@@ -110,28 +141,46 @@ void main() {
   test('totals', () {
     var calls = 0;
     final want = <String, int>{};
+    final wantBeatCheck = <String, int>{};
     for (final c in cases) {
       for (final call in (c['calls'] as List).cast<List>()) {
-        if (call[0] != 'on_shockable' && call[0] != 'on_rhythm') continue;
+        if (!_ported.contains(call[0])) continue;
         calls++;
         for (final row in (call[3] as List).cast<List>()) {
           final k = row[1] as String;
           want[k] = (want[k] ?? 0) + 1;
         }
       }
+      final bc = (c['report'] as Map)['beat_check'] as Map;
+      for (final e in bc.entries) {
+        if (e.key == 'waiting') continue;
+        wantBeatCheck[e.key as String] =
+            (wantBeatCheck[e.key] ?? 0) + (e.value as int);
+      }
     }
     final alerts = kinds.values.fold<int>(0, (s, n) => s + n);
     // ignore: avoid_print
     print(
-      'on_shockable and on_rhythm: $ported calls in ${port.length} cases '
+      '${_ported.join(', ')}: $ported calls in ${port.length} cases '
       '(the golden file: $calls in ${cases.length}); $alerts alerts $kinds '
-      '(the golden file: $want); $differing calls differ',
+      '(the golden file: $want); $differing calls differ; beat check over '
+      'the cases $beatCheck (the golden file: $wantBeatCheck)',
     );
     expect(ported, calls, reason: 'calls run');
     expect(kinds, want, reason: 'alerts by kind');
     expect(differing, 0, reason: 'calls that differ');
+    expect(beatCheck, wantBeatCheck, reason: 'beat check over the cases');
   });
 }
+
+/// The decision layer's inputs ported so far.
+const _ported = {
+  'on_shockable',
+  'on_rhythm',
+  'on_rate',
+  'on_beat_check',
+  'flush',
+};
 
 /// export/app_golden_v2.py _de, for on_shockable: [t, p_shockable, rate] and
 /// usable, lead_off, beats, p_vt, no_data; p_shockable null is NaN. Of the
@@ -174,6 +223,63 @@ List<Alert> _onRhythm(DecisionLayer dl, List args, Map<String, Object?> kw) {
     usable: kw['usable'] as bool? ?? true,
     leadOff: kw['lead_off'] as bool?,
   );
+}
+
+/// export/app_golden_v2.py _de, for on_rate: [t, rate] and usable, lead_off,
+/// complete. rate: null (the window had a sample missing) or {bpm, findings:
+/// [kind, severity, value, detail], withheld}; a value null is NaN. withheld
+/// (the gap search's, for the report) is part 8-4 and not read.
+List<Alert> _onRate(DecisionLayer dl, List args, Map<String, Object?> kw) {
+  _onlyKnown(kw, const {'usable', 'lead_off', 'complete'});
+  expect(args.length, 2, reason: 'on_rate args');
+  final r = args[1] as Map?;
+  final rate = r == null
+      ? null
+      : RateReport(
+          bpm: _num(r['bpm']),
+          findings: [
+            for (final f in (r['findings'] as List).cast<List>())
+              Finding(
+                f[0] as String,
+                f[1] as String,
+                _num(f[2]),
+                f[3] as String,
+              ),
+          ],
+        );
+  return dl.onRate(
+    _num(args[0]),
+    rate,
+    usable: kw['usable'] as bool? ?? true,
+    leadOff: kw['lead_off'] as bool?,
+    complete: kw['complete'] as bool? ?? true,
+  );
+}
+
+/// export/app_golden_v2.py _de, for on_beat_check: [{t, beats, spans,
+/// final}].
+List<Alert> _onBeatCheck(DecisionLayer dl, List args, Map<String, Object?> kw) {
+  _onlyKnown(kw, const {});
+  expect(args.length, 1, reason: 'on_beat_check args');
+  final u = args[0] as Map;
+  return dl.onBeatCheck(
+    BeatUpdate(
+      _num(u['t']),
+      [for (final b in u['beats'] as List) b as int],
+      [
+        for (final s in (u['spans'] as List).cast<List>())
+          (s[0] as int, s[1] as int),
+      ],
+      u['final'] as int,
+    ),
+  );
+}
+
+/// flush: no arguments.
+List<Alert> _flush(DecisionLayer dl, List args, Map<String, Object?> kw) {
+  _onlyKnown(kw, const {});
+  expect(args, isEmpty, reason: 'flush args');
+  return dl.flush();
 }
 
 /// A call with an argument this port does not read is a golden file it was
