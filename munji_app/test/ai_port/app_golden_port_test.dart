@@ -9,26 +9,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/ai/ai_input.dart';
 import 'package:munji_app/ai/beat_segmenter.dart';
 import 'package:munji_app/ai/beat_windows.dart';
+import 'package:munji_app/ai/decision_layer.dart';
 import 'package:munji_app/ai/gate_frames.dart';
 import 'package:munji_app/ai/quality_gate.dart';
 import 'package:munji_app/ai/rhythm_net.dart';
 import 'package:munji_app/ai/shockable_net.dart';
 import 'package:munji_app/ai/stream_filter.dart';
+import 'package:munji_app/ai/vfvt_namer.dart';
 import 'package:munji_app/services/device_config.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
 /// The AI port against munji-ai's golden file: the patch's Bluetooth packets
 /// of every case through the app's own parser, the AI path's filter, the
-/// quality gate, the beat model, ShockableNet and RhythmNet, and the answers
-/// written to port.json for munji-ai's checker.
+/// quality gate, the beat model, ShockableNet with the VF/VT namer, and
+/// RhythmNet, and the answers written to port.json for munji-ai's checker.
 ///
 ///   flutter test test/ai_port/app_golden_port_test.dart
 ///
 /// then, in munji-ai with its .venv active (-B: no .pyc written there):
 ///
-///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate beat rhythm
+///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate beat rhythm shockable
 ///
-/// (shockable too, with the p_vt differences below; APP: this app's folder, munji_app.)
+/// (APP: this app's folder, munji_app.)
 ///
 /// MUNJI_GOLDEN       the golden file; read where it is, never copied here
 ///                    (default: munji-ai beside this repository's folder)
@@ -40,6 +42,8 @@ import 'package:munji_app/services/ecg_packet.dart';
 ///                    (default: shockable_net_golden.json beside MUNJI_GOLDEN)
 /// MUNJI_RHYTHM_GOLDEN RhythmNet's own golden file, beside the model
 ///                    (default: rhythm_net_golden.json beside MUNJI_GOLDEN)
+/// MUNJI_VFVT_GOLDEN  the VF/VT namer's own golden file, beside its JSON
+///                    (default: vfvt_namer_golden.json beside MUNJI_GOLDEN)
 /// MUNJI_NUMPY_BLOCKS a folder with numpy's gate inputs (manifest.json,
 ///                    blocks_in.f64, blocks_out.f32) to check normalize
 ///                    against bit for bit; that test is skipped without it
@@ -47,9 +51,8 @@ import 'package:munji_app/services/ecg_packet.dart';
 /// MUNJI_PORT_OUT     where port.json goes (default: build/ai_port/port.json)
 ///
 /// Stages so far: decoded, filter, gate, beat, shockable, rhythm. In
-/// shockable, p_vt is null: the VF/VT namer the reference runs where
-/// p >= 0.56 is stage 7-2, so the checker gives DIFFERS on p_vt in the
-/// cases that have one (synthetic/vf and synthetic/noise).
+/// shockable, p_vt is the VF/VT namer's where p reaches
+/// DecisionConfig.shockThreshold, as the reference runs it, else null.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the model
   final env = Platform.environment;
@@ -63,6 +66,8 @@ void main() {
       '${goldenFile.parent.path}/shockable_net_golden.json');
   final rhythmGoldenFile = File(env['MUNJI_RHYTHM_GOLDEN'] ??
       '${goldenFile.parent.path}/rhythm_net_golden.json');
+  final vfvtGoldenFile = File(env['MUNJI_VFVT_GOLDEN'] ??
+      '${goldenFile.parent.path}/vfvt_namer_golden.json');
   final numpyBlocks = env['MUNJI_NUMPY_BLOCKS'];
   final outFile = File(env['MUNJI_PORT_OUT'] ?? 'build/ai_port/port.json');
   // A port.json from an earlier run must never be checked as this run's:
@@ -104,11 +109,13 @@ void main() {
   late BeatSegmenter beat;
   late ShockableNet shockable;
   late RhythmNet rhythm;
+  late VfvtNamer namer;
   setUpAll(() async {
     gate = await QualityGate.fromAsset();
     beat = await BeatSegmenter.fromAsset();
     shockable = await ShockableNet.fromAsset();
     rhythm = await RhythmNet.fromAsset();
+    namer = await VfvtNamer.fromAsset();
     // the runtime that loaded, as its library reports itself
     // ignore: avoid_print
     print('the gate runs on LiteRT ${Interpreter.version} '
@@ -388,6 +395,79 @@ void main() {
         ' (tolerance $tolerance)');
   });
 
+  test("the namer asset's pipeline is munji-ai's exports/vfvt_namer.json's",
+      () async {
+    final ours = (jsonDecode(await rootBundle.loadString(VfvtNamer.asset))
+        as Map<String, dynamic>)['pipeline'] as Map<String, dynamic>;
+    final theirs = (jsonDecode(
+            File('${vfvtGoldenFile.parent.path}/vfvt_namer.json')
+                .readAsStringSync()) as Map<String, dynamic>)['pipeline']
+        as Map<String, dynamic>;
+    expect(ours['features'], VfvtNamer.featureNames, reason: 'features');
+    for (final k in ['features', 'fill', 'mean', 'scale', 'coef', 'intercept']) {
+      expect(ours[k], theirs[k], reason: k);
+    }
+    for (final k in ['fill', 'mean', 'scale', 'coef']) {
+      final v = {'fill': namer.fill, 'mean': namer.mean,
+          'scale': namer.scale, 'coef': namer.coef}[k]!;
+      expect(v, [for (final x in theirs[k] as List) (x as num).toDouble()],
+          reason: 'the namer read $k');
+    }
+    expect(namer.intercept, (theirs['intercept'] as num).toDouble(),
+        reason: 'the namer read intercept');
+  });
+
+  test('the VF/VT namer on its own: vfvt_namer_golden.json', () {
+    final g =
+        jsonDecode(vfvtGoldenFile.readAsStringSync()) as Map<String, dynamic>;
+    expect(g['features'], VfvtNamer.featureNames, reason: 'features');
+    final vc = (g['cases'] as List).cast<Map<String, dynamic>>();
+    expect(vc.length, 31, reason: 'cases');
+    // tests/test_vfvt_namer.py golden_matches: np.allclose(atol=1e-9)
+    // on the measures (rtol 1e-5, its default), 1e-9 on p_vt
+    const atol = 1e-9, rtol = 1e-5;
+    var nulls = 0;
+    var worstF = 0.0; // |diff| / (atol + rtol |expected|)
+    var worstP = 0.0;
+    var atF = '';
+    for (var i = 0; i < vc.length; i++) {
+      final input = Float64List.fromList([
+        for (final v in vc[i]['input'] as List) (v as num).toDouble(),
+      ]);
+      final f = VfvtNamer.features(input);
+      final want = vc[i]['features'] as List;
+      for (var j = 0; j < want.length; j++) {
+        final what = 'case $i (${vc[i]['label']}): '
+            '${VfvtNamer.featureNames[j]} ${f[j]}, expected ${want[j]}';
+        if (want[j] == null) {
+          nulls++;
+          expect(f[j].isNaN, isTrue, reason: what);
+          continue;
+        }
+        final e = (want[j] as num).toDouble();
+        final d = (f[j] - e).abs();
+        expect(d <= atol + rtol * e.abs(), isTrue, reason: what);
+        final r = d / (atol + rtol * e.abs());
+        if (r > worstF) {
+          worstF = r;
+          atF = what;
+        }
+      }
+      final p = namer.pVtFromFeatures(f);
+      final dp = (p - (vc[i]['p_vt'] as num).toDouble()).abs();
+      if (dp > worstP) worstP = dp;
+      expect(dp, lessThanOrEqualTo(atol),
+          reason: 'case $i (${vc[i]['label']}): p_vt $p, expected '
+              '${vc[i]['p_vt']}');
+    }
+    expect(nulls, 20, reason: 'null measures (bpm_signal)');
+    // ignore: avoid_print
+    print('the VF/VT namer on its own: ${vc.length} cases, $nulls null '
+        'measures; largest measure difference '
+        '${worstF.toStringAsExponential(2)} of its limit${atF.isEmpty ? '' : ' at $atF'}; '
+        'largest |p_vt - expected| ${worstP.toStringAsExponential(2)} (limit $atol)');
+  });
+
   for (final c in cases) {
     final name = c['name'] as String;
 
@@ -462,7 +542,8 @@ void main() {
           [(r as List)[0] as int, r[1] as int],
       ];
       final shockRows = [
-        for (final w in shockWindows) _shockRow(shockable, w, p5, offRuns, fs),
+        for (final w in shockWindows)
+          _shockRow(shockable, namer, w, p5, offRuns, fs),
       ];
       final rhythmRows = [
         for (final w in rhythmWindows) _rhythmRow(rhythm, w, p5, offRuns, fs),
@@ -602,7 +683,9 @@ void main() {
       // 13. one ShockableNet row for every 5 s window ending on the 2.5 s
       //     grid, as many as the golden file has, at the same t; each
       //     window is the filtered samples [start, end), bit for bit; p
-      //     and mean finite, p_vt null (stage 7-2)
+      //     and mean finite; p_vt the namer's (finite, 0 to 1) where p
+      //     reaches DecisionConfig.shockThreshold, else null; normalize64
+      //     to float32 is normalize, bit for bit
       const sw = ShockableWindower.windowSamples;
       const ss = ShockableWindower.strideSamples;
       final expectedShock = (c['expected'] as Map)['shockable'] as List;
@@ -628,8 +711,25 @@ void main() {
         expect(p.isFinite, isTrue, reason: 'shockable row $k: p $p');
         expect(mean != null && mean.isFinite, isTrue,
             reason: 'shockable row $k: mean $mean');
-        expect(shockRows[k]['p_vt'], isNull,
-            reason: 'shockable row $k: p_vt');
+        final pVt = shockRows[k]['p_vt'] as double?;
+        if (p >= const DecisionConfig().shockThreshold) {
+          expect(pVt != null && pVt.isFinite && pVt >= 0 && pVt <= 1, isTrue,
+              reason: 'shockable row $k: p $p, p_vt $pVt');
+        } else {
+          expect(pVt, isNull, reason: 'shockable row $k: p $p, p_vt');
+        }
+        final z32 = Uint32List.view(
+            GateFramer.normalize(shockWindows[k].samples).buffer);
+        final z64 = Uint32List.view(Float32List.fromList(
+                GateFramer.normalize64(shockWindows[k].samples))
+            .buffer);
+        var firstOff = -1;
+        for (var j = 0; j < z32.length && firstOff < 0; j++) {
+          if (z32[j] != z64[j]) firstOff = j;
+        }
+        expect(firstOff, -1,
+            reason: 'shockable window $k: first value where normalize64 '
+                'to float32 is not normalize');
       }
       // 14. one RhythmNet row for every 30 s window ending on the 15 s
       //     grid, as many as the golden file has, at the same t; each
@@ -753,20 +853,24 @@ Map<String, Object?> _beatRow(
 /// One ShockableNet window's row, as munji-ai's app_reference.py _shockable
 /// and export/app_golden.py answers write it: t (the window's end, s), p
 /// (P(shockable); the model runs on every window, usable or not), p_vt
-/// (null: the VF/VT namer is stage 7-2), usable and mean (the gate's
+/// (the VF/VT namer's P(VT) of the window's float64 z, where p reaches
+/// DecisionConfig.shockThreshold; else null), usable and mean (the gate's
 /// mean P(usable) against config.GATE_MIN_P["rhythm"]), and lead_off
 /// (true when a sample of the window came in a packet with a lead off;
 /// version 1 always reports the lead, so never null).
-Map<String, Object?> _shockRow(ShockableNet model, BeatWindow w,
-    List<double> p5, List<List<int>> offRuns, int fs) {
+Map<String, Object?> _shockRow(ShockableNet model, VfvtNamer namer,
+    BeatWindow w, List<double> p5, List<List<int>> offRuns, int fs) {
   final judged =
       BeatPost.judge(p5, w.start, w.end, line: BeatPost.rhythmLine);
   const k = DeviceConfig.samplesPerPacket;
   final leadOff = offRuns.any((r) => r[0] * k < w.end && r[1] * k > w.start);
+  final p = model.run(GateFramer.normalize(w.samples));
   return {
     't': w.end / fs,
-    'p': model.run(GateFramer.normalize(w.samples)),
-    'p_vt': null,
+    'p': p,
+    'p_vt': p >= const DecisionConfig().shockThreshold
+        ? namer.pVt(GateFramer.normalize64(w.samples))
+        : null,
     'usable': judged.usable,
     'lead_off': leadOff,
     'mean': judged.mean,

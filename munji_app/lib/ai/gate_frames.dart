@@ -88,6 +88,24 @@ class GateFramer {
     return out;
   }
 
+  /// [normalize] with no float32 step: the same arithmetic, value for
+  /// value, in double, so each value to float32 is [normalize]'s. The VF/VT
+  /// namer reads this: app_reference.py _shockable passes it pp.normalize's
+  /// float64 z, not the model's float32 input.
+  static Float64List normalize64(Float64List x) {
+    final n = x.length;
+    final s = Float64List.fromList(x)..sort();
+    final med = n.isOdd ? s[n ~/ 2] : (s[n ~/ 2 - 1] + s[n ~/ 2]) / 2;
+    final q75 = _quantile(s, 0.75);
+    final q25 = _quantile(s, 0.25);
+    final scale = (q75 - q25) / iqrToSigma;
+    final out = Float64List(n);
+    for (var j = 0; j < n; j++) {
+      out[j] = (x[j] - med) / (scale + eps);
+    }
+    return out;
+  }
+
   static double _quantile(Float64List s, double q) {
     final at = (s.length - 1) * q;
     final i = at.floor();

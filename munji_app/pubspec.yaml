@@ -77,6 +77,7 @@ flutter:
     - assets/models/beat_segmenter.tflite
     - assets/models/shockable_net.tflite
     - assets/models/rhythm_net.tflite
+    - assets/models/vfvt_namer.json
 
   # Arabic UI font (the theme already asks for 'Tajawal'), and the PDF
   # report loads the same files. OFL licence in assets/fonts/OFL.txt.
