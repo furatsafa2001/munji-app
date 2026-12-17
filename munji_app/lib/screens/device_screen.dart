@@ -595,7 +595,7 @@ class _TypingDotsState extends State<_TypingDots>
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _c,
-      builder: (_, __) => Padding(
+      builder: (_, _) => Padding(
         padding: const EdgeInsets.only(bottom: 5, left: 3, right: 3),
         child: Row(
           mainAxisSize: MainAxisSize.min,

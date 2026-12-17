@@ -37,7 +37,7 @@ class LinkService {
   Future<String> redeem(String code, {String? relation}) async {
     final res = await _call('linkCodeRedeem', {
       'code': code,
-      if (relation != null) 'relation': relation,
+      'relation': ?relation,
     });
     return (res['patientName'] as String?) ?? '';
   }

@@ -291,7 +291,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     subtitle: widget.isArabic ? 'العربية' : 'English',
                     trailing: Switch(
                       value: widget.isArabic,
-                      activeColor: MunjiColors.blue,
+                      activeThumbColor: MunjiColors.blue,
                       onChanged: (v) async {
                         widget.onLocaleChanged(v);
                         await _service.updateProfile(user.uid,

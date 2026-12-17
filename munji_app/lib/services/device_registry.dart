@@ -32,11 +32,10 @@ import 'real_device_service.dart';
 /// seconds. A caregiver must never see an old number presented as current.
 class DeviceRegistry {
   DeviceRegistry({
-    required MunjiDeviceService service,
+    required this._service,
     FirebaseFirestore? db,
     FirebaseAuth? auth,
-  })  : _service = service,
-        _db = db ?? FirebaseFirestore.instance,
+  })  : _db = db ?? FirebaseFirestore.instance,
         _auth = auth ?? FirebaseAuth.instance;
 
   final MunjiDeviceService _service;

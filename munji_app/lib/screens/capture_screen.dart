@@ -24,8 +24,8 @@ class CaptureScreen extends StatefulWidget {
     super.key,
     required this.isArabic,
     this.fullName = '',
-    RecordingService? recordings,
-  }) : _recordings = recordings;
+    this._recordings,
+  });
 
   final bool isArabic;
   final String fullName;
