@@ -15,7 +15,9 @@ import 'package:munji_app/ai/quality_gate.dart';
 import 'package:munji_app/ai/rhythm_net.dart';
 import 'package:munji_app/ai/shockable_net.dart';
 import 'package:munji_app/ai/stream_filter.dart';
+import 'package:munji_app/ai/template_comparator.dart';
 import 'package:munji_app/ai/vfvt_namer.dart';
+import 'package:munji_app/ai/wide_baseline.dart';
 import 'package:munji_app/services/device_config.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
@@ -23,6 +25,8 @@ import 'package:munji_app/services/ecg_packet.dart';
 /// of every case through the app's own parser, the AI path's filter, the
 /// quality gate, the beat model, ShockableNet with the VF/VT namer, and
 /// RhythmNet, and the answers written to port.json for munji-ai's checker.
+/// Also the wide-baseline model and the template comparator, each on its
+/// own golden file only (not on the cases yet).
 ///
 ///   flutter test test/ai_port/app_golden_port_test.dart
 ///
@@ -44,6 +48,11 @@ import 'package:munji_app/services/ecg_packet.dart';
 ///                    (default: rhythm_net_golden.json beside MUNJI_GOLDEN)
 /// MUNJI_VFVT_GOLDEN  the VF/VT namer's own golden file, beside its JSON
 ///                    (default: vfvt_namer_golden.json beside MUNJI_GOLDEN)
+/// MUNJI_WIDE_GOLDEN  the wide-baseline model's own golden file, beside it
+///                    (default: wide_baseline_golden.json beside MUNJI_GOLDEN)
+/// MUNJI_COMPARATOR_GOLDEN the template comparator's own golden file,
+///                    beside it (default: template_comparator_golden.json
+///                    beside MUNJI_GOLDEN)
 /// MUNJI_NUMPY_BLOCKS a folder with numpy's gate inputs (manifest.json,
 ///                    blocks_in.f64, blocks_out.f32) to check normalize
 ///                    against bit for bit; that test is skipped without it
@@ -68,6 +77,10 @@ void main() {
       '${goldenFile.parent.path}/rhythm_net_golden.json');
   final vfvtGoldenFile = File(env['MUNJI_VFVT_GOLDEN'] ??
       '${goldenFile.parent.path}/vfvt_namer_golden.json');
+  final wideGoldenFile = File(env['MUNJI_WIDE_GOLDEN'] ??
+      '${goldenFile.parent.path}/wide_baseline_golden.json');
+  final comparatorGoldenFile = File(env['MUNJI_COMPARATOR_GOLDEN'] ??
+      '${goldenFile.parent.path}/template_comparator_golden.json');
   final numpyBlocks = env['MUNJI_NUMPY_BLOCKS'];
   final outFile = File(env['MUNJI_PORT_OUT'] ?? 'build/ai_port/port.json');
   // A port.json from an earlier run must never be checked as this run's:
@@ -110,12 +123,16 @@ void main() {
   late ShockableNet shockable;
   late RhythmNet rhythm;
   late VfvtNamer namer;
+  late WideBaseline wideBaseline;
+  late TemplateComparator comparator;
   setUpAll(() async {
     gate = await QualityGate.fromAsset();
     beat = await BeatSegmenter.fromAsset();
     shockable = await ShockableNet.fromAsset();
     rhythm = await RhythmNet.fromAsset();
     namer = await VfvtNamer.fromAsset();
+    wideBaseline = await WideBaseline.fromAsset();
+    comparator = await TemplateComparator.fromAsset();
     // the runtime that loaded, as its library reports itself
     // ignore: avoid_print
     print('the gate runs on LiteRT ${Interpreter.version} '
@@ -127,6 +144,8 @@ void main() {
     beat.close();
     shockable.close();
     rhythm.close();
+    wideBaseline.close();
+    comparator.close();
     outFile.parent.createSync(recursive: true);
     outFile.writeAsStringSync(jsonEncode(_jsonReady({'cases': port})));
     // ignore: avoid_print
@@ -466,6 +485,172 @@ void main() {
         'measures; largest measure difference '
         '${worstF.toStringAsExponential(2)} of its limit${atF.isEmpty ? '' : ' at $atF'}; '
         'largest |p_vt - expected| ${worstP.toStringAsExponential(2)} (limit $atol)');
+  });
+
+  // ---------------------------------------------- the two small models
+  // WideBaseline and TemplateComparator on their own golden files: their
+  // preparation in Dart (prep, align, pair_inputs, size_ratio) and the
+  // models. Not tied to patch_on or the comparator stage yet.
+  Map<String, dynamic> readJson(File f) =>
+      jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+  List<double> doubles(Object? v) => [
+        for (final x in v as List) (x as num).toDouble(),
+      ];
+  // the first index where two float32 lists differ, -1 if none
+  int firstOff(Float32List a, List<double> b) {
+    if (a.length != b.length) return 0;
+    final want = Float32List.fromList(b);
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != want[i] && !(a[i].isNaN && want[i].isNaN)) return i;
+    }
+    return -1;
+  }
+
+  Future<void> sameAsset(String asset, File theirs) async {
+    final data = await rootBundle.load(asset);
+    final ours =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final t = theirs.readAsBytesSync();
+    expect(ours.length, t.length, reason: '$asset: bytes');
+    var first = -1;
+    for (var i = 0; i < ours.length && first < 0; i++) {
+      if (ours[i] != t[i]) first = i;
+    }
+    expect(first, -1, reason: '$asset: first byte that differs');
+  }
+
+  test("the WideBaseline asset is munji-ai's exports/wide_baseline.tflite, "
+      'byte for byte', () async {
+    await sameAsset(WideBaseline.asset,
+        File('${wideGoldenFile.parent.path}/wide_baseline.tflite'));
+  });
+
+  test("the TemplateComparator asset is munji-ai's "
+      'exports/template_comparator.tflite, byte for byte', () async {
+    await sameAsset(TemplateComparator.asset,
+        File('${comparatorGoldenFile.parent.path}/template_comparator.tflite'));
+  });
+
+  test("the two models' numbers are their JSON's, exactly", () {
+    final w = readJson(File('${wideGoldenFile.parent.path}/wide_baseline.json'));
+    final c = readJson(
+        File('${comparatorGoldenFile.parent.path}/template_comparator.json'));
+    final wg = readJson(wideGoldenFile);
+    final cg = readJson(comparatorGoldenFile);
+    final limits = doubles((c['size_check'] as Map)['limits']);
+    expect(WideBaseline.threshold,
+        ((w['decision'] as Map)['threshold'] as num).toDouble(),
+        reason: 'wide_baseline.json decision.threshold');
+    expect((w['decision'] as Map)['comparison'], '>', reason: 'wide: >');
+    expect(TemplateComparator.threshold,
+        ((c['decision'] as Map)['threshold'] as num).toDouble(),
+        reason: 'template_comparator.json decision.threshold');
+    expect((c['decision'] as Map)['comparison'], '>', reason: 'unlike: >');
+    expect([TemplateComparator.sizeLow, TemplateComparator.sizeHigh], limits,
+        reason: 'template_comparator.json size_check.limits');
+    expect(WideBaseline.threshold, (wg['threshold'] as num).toDouble(),
+        reason: 'wide_baseline_golden.json threshold');
+    expect(TemplateComparator.threshold, (cg['threshold'] as num).toDouble(),
+        reason: 'template_comparator_golden.json threshold');
+    expect([TemplateComparator.sizeLow, TemplateComparator.sizeHigh],
+        doubles(cg['size_limits']),
+        reason: 'template_comparator_golden.json size_limits');
+    expect(w['input'] is Map ? (w['input'] as Map)['shape'] : null,
+        [1, 1, WideBaseline.templateSamples], reason: 'wide input shape');
+    expect(c['input'] is Map ? (c['input'] as Map)['shape'] : null,
+        [1, 2, TemplateComparator.window], reason: 'comparator input shape');
+  });
+
+  test('WideBaseline on its own: wide_baseline_golden.json', () {
+    final g = readJson(wideGoldenFile);
+    final tolerance = ((golden['tolerances'] as Map)['p'] as num).toDouble();
+    expect(g['output_order'], ['p_wide'], reason: 'output_order');
+    final wc = (g['cases'] as List).cast<Map<String, dynamic>>();
+    expect(wc.length, 17, reason: 'cases');
+    var worst = 0.0, at = '', wide = 0, values = 0;
+    for (var i = 0; i < wc.length; i++) {
+      final what = 'case $i (${wc[i]['label']})';
+      final input = WideBaseline.prep(doubles(wc[i]['template_wide']));
+      final want = doubles((wc[i]['input'] as List).single);
+      values += want.length;
+      expect(firstOff(input, want), -1, reason: '$what: input');
+      final expected = ((wc[i]['expected'] as List).single as num).toDouble();
+      final p = wideBaseline.run(input);
+      expect(p.isFinite, isTrue, reason: '$what: p $p');
+      final d = (p - expected).abs();
+      if (d > worst) {
+        worst = d;
+        at = '$what: $p, expected $expected';
+      }
+      expect(d, lessThanOrEqualTo(tolerance),
+          reason: '$what: $p, expected $expected');
+      expect(WideBaseline.isWide(p), wc[i]['wide'], reason: '$what: wide');
+      if (WideBaseline.isWide(p)) wide++;
+    }
+    expect(wide, 7, reason: 'wide');
+    // ignore: avoid_print
+    print('WideBaseline on its own: ${wc.length} cases, input the same in '
+        '$values values, wide in $wide; largest |p - expected| '
+        '${worst.toStringAsExponential(2)}${at.isEmpty ? '' : ' at $at'} '
+        '(tolerance $tolerance)');
+  });
+
+  test('TemplateComparator on its own: template_comparator_golden.json', () {
+    final g = readJson(comparatorGoldenFile);
+    final tolerance = ((golden['tolerances'] as Map)['p'] as num).toDouble();
+    expect(g['output_order'], ['p_ventricular'], reason: 'output_order');
+    final cc = (g['cases'] as List).cast<Map<String, dynamic>>();
+    expect(cc.length, 21, reason: 'cases');
+    var worst = 0.0, at = '', worstRatio = 0.0;
+    var unlike = 0, plausible = 0, values = 0;
+    // the case whose expected p is nearest the threshold, on its own
+    var nearest = double.infinity, nearestDiff = 0.0, nearestAt = '';
+    for (var i = 0; i < cc.length; i++) {
+      final what = 'case $i (${cc[i]['label']}, ${cc[i]['why']})';
+      final beat = doubles(cc[i]['beat']);
+      final tpl = doubles(cc[i]['template_wide']);
+      final (:input, :shift) = TemplateComparator.pairInputs(beat, tpl);
+      expect(shift, cc[i]['shift'], reason: '$what: shift');
+      final want = [for (final ch in cc[i]['input'] as List) ...doubles(ch)];
+      values += want.length;
+      expect(firstOff(input, want), -1, reason: '$what: input');
+      final ratio = TemplateComparator.sizeRatio(beat, tpl);
+      final rd = (ratio - (cc[i]['size_ratio'] as num).toDouble()).abs();
+      if (rd > worstRatio) worstRatio = rd;
+      expect(rd, lessThanOrEqualTo(1e-12), reason: '$what: size_ratio $ratio');
+      expect(TemplateComparator.plausible(ratio), cc[i]['plausible'],
+          reason: '$what: plausible');
+      if (TemplateComparator.plausible(ratio)) plausible++;
+      final expected = ((cc[i]['expected'] as List).single as num).toDouble();
+      final p = comparator.run(input);
+      expect(p.isFinite, isTrue, reason: '$what: p $p');
+      final d = (p - expected).abs();
+      if (d > worst) {
+        worst = d;
+        at = '$what: $p, expected $expected';
+      }
+      final off = (expected - TemplateComparator.threshold).abs();
+      if (off < nearest) {
+        nearest = off;
+        nearestDiff = d;
+        nearestAt = '$what: $p, expected $expected';
+      }
+      expect(d, lessThanOrEqualTo(tolerance),
+          reason: '$what: $p, expected $expected');
+      expect(TemplateComparator.isUnlike(p), cc[i]['unlike'],
+          reason: '$what: unlike');
+      if (TemplateComparator.isUnlike(p)) unlike++;
+    }
+    expect(unlike, 11, reason: 'unlike');
+    expect(plausible, 19, reason: 'plausible');
+    // ignore: avoid_print
+    print('TemplateComparator on its own: ${cc.length} cases, shift and '
+        'input the same in $values values, unlike in $unlike, plausible in '
+        '$plausible; largest |p - expected| ${worst.toStringAsExponential(2)}'
+        '${at.isEmpty ? '' : ' at $at'} (tolerance $tolerance); the case '
+        '${nearest.toStringAsExponential(2)} from the threshold: |p - '
+        'expected| ${nearestDiff.toStringAsExponential(2)} at $nearestAt; '
+        'largest |size_ratio - expected| ${worstRatio.toStringAsExponential(2)}');
   });
 
   for (final c in cases) {

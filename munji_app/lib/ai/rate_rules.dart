@@ -516,6 +516,13 @@ int bisectLeft<T extends num>(List<T> a, T x) {
   return lo;
 }
 
+/// numpy's sum of a[start:end), pairwise as numpy adds a float64 array
+/// (np.sum, add.reduce); 0 when empty.
+double npSum(List<double> a, [int start = 0, int? end]) {
+  final n = (end ?? a.length) - start;
+  return n <= 0 ? 0.0 : _pairwiseSum(a, start, n);
+}
+
 /// numpy's mean of a[start:end): its sum, pairwise as numpy adds a float64
 /// array, over the count; NaN when empty.
 double npMean(List<double> a, [int start = 0, int? end]) {
