@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -61,8 +60,8 @@ class RecordingService {
         'kind': 'manual',
         if (avgHr != null) 'avgHr': avgHr.round().toString(),
         if (rmssd != null) 'rmssd': rmssd.toStringAsFixed(1),
-        if (deviceSerial != null) 'deviceSerial': deviceSerial,
-        if (firmware != null) 'firmware': firmware,
+        'deviceSerial': ?deviceSerial,
+        'firmware': ?firmware,
       },
     );
 

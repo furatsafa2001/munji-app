@@ -37,13 +37,11 @@ import 'real_device_service.dart';
 /// monitoring service, the hour in progress is lost.
 class HourlyRecorder {
   HourlyRecorder({
-    required MunjiDeviceService service,
-    required DeviceRegistry registry,
+    required this._service,
+    required this._registry,
     FirebaseFirestore? db,
     FirebaseAuth? auth,
-  })  : _service = service,
-        _registry = registry,
-        _db = db ?? FirebaseFirestore.instance,
+  })  : _db = db ?? FirebaseFirestore.instance,
         _auth = auth ?? FirebaseAuth.instance;
 
   final MunjiDeviceService _service;

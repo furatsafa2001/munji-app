@@ -198,7 +198,7 @@ class _PairingOrbState extends State<PairingOrb> with TickerProviderStateMixin {
                 if (widget.stage == OrbStage.bluetooth)
                   AnimatedBuilder(
                     animation: _orbit,
-                    builder: (_, __) => Transform.rotate(
+                    builder: (_, _) => Transform.rotate(
                       angle: _orbit.value * 2 * math.pi,
                       child: SizedBox(
                         width: orb,
@@ -294,7 +294,7 @@ class _PairingOrbState extends State<PairingOrb> with TickerProviderStateMixin {
                           filterQuality: FilterQuality.high,
                           // Never let a missing asset take the screen down —
                           // the page still has to tell the user their status.
-                          errorBuilder: (_, __, ___) => Center(
+                          errorBuilder: (_, _, _) => Center(
                             child: Container(
                               width: devWidth * 0.72,
                               height: devWidth * 0.72,
@@ -356,7 +356,7 @@ class _PairingOrbState extends State<PairingOrb> with TickerProviderStateMixin {
               child: widget.stage == OrbStage.connecting
                   ? AnimatedBuilder(
                       animation: _beam,
-                      builder: (_, __) => Stack(
+                      builder: (_, _) => Stack(
                         clipBehavior: Clip.none,
                         children: [
                           _beamDot(0.0, travel),
@@ -376,7 +376,7 @@ class _PairingOrbState extends State<PairingOrb> with TickerProviderStateMixin {
   Widget _pulseRing(double offset, double orb) {
     return AnimatedBuilder(
       animation: _pulse,
-      builder: (_, __) {
+      builder: (_, _) {
         final t = (_pulse.value + offset) % 1.0;
         // scale .44 → 1, eased hard out so it slows as it fades
         final eased = const Cubic(0.32, 0.06, 0.36, 1).transform(t);
