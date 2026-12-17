@@ -8,11 +8,11 @@ import 'dart:typed_data';
 // is wrong.
 //
 // Part 8-2 ports what the decision layer's beat check needs; the rate engine
-// (7-6) builds on it, so it depends on nothing of the decision layer. Not
-// here yet: the engine's beat detection and measures (detect_beats,
-// long_gaps, the QRS amplitudes and widths, analyse, sliding_reports, the
-// gap search), RateReport's other fields and its severity and kinds(), and
-// beat_check's place_and_floor and BeatTrack.
+// (7-6a: rate_engine.dart, qrs_detect.dart, p_wave.dart, beat_match.dart)
+// builds on it, so it depends on nothing of the decision layer. Not here
+// yet: sliding_reports, the gap search, qrs_amplitudes_mv, RateReport's
+// carry and gap_search, and beat_check's place_and_floor and BeatTrack
+// (7-6b).
 //
 // Every number is the same, bit for bit: Python's round (a tie to the even
 // one), its float formatting, and numpy's sum (pairwise), mean and median
@@ -129,21 +129,35 @@ class Finding {
       '$kind($severity${value.isNaN ? '' : ' ${pyFixed(value, 1)}'})';
 }
 
-/// rate_engine.py RateReport: the fields report_from_beats fills, NaN when
-/// not measured.
+/// rate_engine.py RateReport: everything the engine measured on one window,
+/// NaN when not measured. report_from_beats fills the rates, the longest gap
+/// and the findings; analyse (rate_engine.dart) every field. Not here: carry
+/// (MEMORY_CARRY, off) and gap_search (GAP_SEARCH, off).
 class RateReport {
   RateReport({
     this.bpm = double.nan,
+    this.rrSec = const [],
     this.slowRunBpm = double.nan,
     this.fastRunBpm = double.nan,
     this.slowSustainedBpm = double.nan,
     this.fastSustainedBpm = double.nan,
+    this.qrsMs = double.nan,
+    this.qrsClass = '',
+    this.nBeats = 0,
+    this.nRejected = 0,
     this.longestGapSec = double.nan,
+    this.unreadableGapSec = 0.0,
+    this.gapAt,
+    this.flat = false,
     List<Finding>? findings,
+    this.peaks = const [],
   }) : findings = findings ?? [];
 
   /// Median rate, for display.
   final double bpm;
+
+  /// The RR intervals, s.
+  final List<double> rrSec;
 
   /// Slowest rate held for the brady run.
   final double slowRunBpm;
@@ -157,10 +171,52 @@ class RateReport {
   /// Fastest rate held for 30 s.
   final double fastSustainedBpm;
 
+  /// The QRS width, ms (the median of the beats').
+  final double qrsMs;
+
+  /// "narrow" / "wide" / "" ("uncertain" only with config.QRS_UNCERTAIN_MS,
+  /// which is None).
+  final String qrsClass;
+
+  /// The beats found.
+  final int nBeats;
+
+  /// Detector peaks below the EC13 floor.
+  final int nRejected;
+
   /// Longest quiet gap.
   final double longestGapSec;
 
+  /// Longest gap with activity inside.
+  final double unreadableGapSec;
+
+  /// Where the longest quiet gap is: (beat before, beat after), samples;
+  /// null for none (Python's ()).
+  final (int, int)? gapAt;
+
+  /// Digitally flat.
+  final bool flat;
+
   final List<Finding> findings;
+
+  /// The beats found, samples from the window's start.
+  final List<int> peaks;
+
+  /// RateReport.severity: the most urgent of the findings' (severityOrder),
+  /// the first if tied; "" with none.
+  String get severity {
+    if (findings.isEmpty) return '';
+    var top = findings.first.severity;
+    for (final f in findings) {
+      final i = severityOrder.indexOf(f.severity);
+      if (i < 0) throw StateError('severity ${f.severity} not in the order');
+      if (i > severityOrder.indexOf(top)) top = f.severity;
+    }
+    return top;
+  }
+
+  /// RateReport.kinds: the findings' kinds.
+  Set<String> kinds() => {for (final f in findings) f.kind};
 }
 
 // --------------------------------------------------------------- classify
