@@ -4,21 +4,30 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/ai/ai_input.dart';
-import 'package:munji_app/ai/ai_timeline.dart';
+import 'package:munji_app/ai/ai_signal.dart';
+import 'package:munji_app/ai/beat_segmenter.dart';
+import 'package:munji_app/ai/beat_windows.dart';
+import 'package:munji_app/ai/decision_layer.dart';
 import 'package:munji_app/ai/packet_stream.dart';
+import 'package:munji_app/ai/quality_gate.dart';
+import 'package:munji_app/ai/rhythm_net.dart';
+import 'package:munji_app/ai/shockable_net.dart';
+import 'package:munji_app/ai/vfvt_namer.dart';
 import 'package:munji_app/services/device_config.dart';
 
 /// The AI port against munji-ai's golden file version 2: the patch's
 /// Bluetooth as the app receives it (packets, status, lead, the link and the
 /// app's timer, on the phone's clock, gaps included) through the app's
-/// PacketStream and AiTimeline, and the answers written to port_v2.json for
+/// PacketStream, AiTimeline and AiSignal (the filter, the gate, the beat
+/// model, ShockableNet with the VF/VT namer, and RhythmNet, the models from
+/// the app's assets), and the answers written to port_v2.json for
 /// munji-ai's checker.
 ///
 ///   flutter test test/ai_port/app_golden_v2_port_test.dart
 ///
 /// then, in munji-ai with its .venv active (-B: no .pyc written there):
 ///
-///   python -B -m munji_ai.export.app_golden_v2 --check APP/build/ai_port/port_v2.json --stages decoded
+///   python -B -m munji_ai.export.app_golden_v2 --check APP/build/ai_port/port_v2.json --stages decoded filter gate beat shockable rhythm
 ///
 /// (APP: this app's folder, munji_app.)
 ///
@@ -32,9 +41,12 @@ import 'package:munji_app/services/device_config.dart';
 ///                  fed ([t, kind]), to check against munji-ai's event_list
 ///                  (not written without it)
 ///
-/// Stages so far: decoded. Also here: munji-ai's tests/test_ble_stream.py,
-/// check by check, on the app's PacketStream.
+/// Stages so far: decoded, filter, gate, beat, shockable, rhythm. A block or
+/// window with a sample missing runs no model and gives a no_data row.
+/// Also here: munji-ai's tests/test_ble_stream.py, check by check, on the
+/// app's PacketStream, and mark_lead_off's check on AiSignal.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the models
   final env = Platform.environment;
   final goldenFile = File(
     env['MUNJI_GOLDEN_V2'] ??
@@ -52,6 +64,7 @@ void main() {
       .toSet();
 
   _bleStreamChecks();
+  _leadOffCheck();
 
   if (!goldenFile.existsSync()) {
     test(
@@ -75,6 +88,55 @@ void main() {
   // case name -> {stage: answer}, written once every case has run
   final port = <String, Map<String, dynamic>>{};
   final fed = <String, List<List<Object>>>{};
+
+  // the models from the app's assets, each input counted and checked
+  late QualityGate gate;
+  late BeatSegmenter beat;
+  late ShockableNet shockable;
+  late RhythmNet rhythm;
+  late VfvtNamer namer;
+  var inputs = 0;
+  var notFinite = 0;
+  void seen(List<double> x) {
+    inputs++;
+    if (x.any((v) => !v.isFinite)) notFinite++;
+  }
+
+  late final AiModels models = (
+    gate: (f) {
+      seen(f);
+      return gate.run(f);
+    },
+    beat: (w) {
+      seen(w);
+      return beat.run(w);
+    },
+    shockable: (w) {
+      seen(w);
+      return shockable.run(w);
+    },
+    rhythm: (w) {
+      seen(w);
+      return rhythm.run(w);
+    },
+    pVt: (z) {
+      seen(z);
+      return namer.pVt(z);
+    },
+  );
+  setUpAll(() async {
+    gate = await QualityGate.fromAsset();
+    beat = await BeatSegmenter.fromAsset();
+    shockable = await ShockableNet.fromAsset();
+    rhythm = await RhythmNet.fromAsset();
+    namer = await VfvtNamer.fromAsset();
+  });
+  tearDownAll(() {
+    gate.close();
+    beat.close();
+    shockable.close();
+    rhythm.close();
+  });
 
   tearDownAll(() {
     outFile.parent.createSync(recursive: true);
@@ -108,7 +170,9 @@ void main() {
         input['arrivals'] as List,
         input['events'] as List,
       );
-      final tl = AiTimeline();
+      final inputsBefore = inputs, notFiniteBefore = notFinite;
+      final sig = AiSignal(models);
+      final tl = sig.timeline;
       var refused = 0;
       for (final e in events) {
         switch (e.kind) {
@@ -132,6 +196,7 @@ void main() {
             fail('event ${e.kind}');
         }
       }
+      sig.finish(); // the end of the wear, as run_events
       if (eventsPath != null) {
         fed[name] = [
           for (final e in events) [e.t, e.kind],
@@ -145,6 +210,7 @@ void main() {
         for (final g in tl.gaps) [g.first, g.end, g.cause.name],
       ];
       final stream = Map<String, int>.of(tl.stream.counts);
+      final xf = sig.filtered;
       port[name] = {
         'decoded': {
           'samples': n,
@@ -153,6 +219,46 @@ void main() {
           'measurements': tl.measurements,
           'stream': stream,
         },
+        'filter': [for (var i = 0; i < xf.length; i += every) xf[i]],
+        'gate': [
+          for (final r in sig.gateRows) [r.start, r.p],
+        ],
+        'beat': [
+          for (final r in sig.beatRows)
+            {
+              't': r.t,
+              'usable': r.usable,
+              'beats': [
+                for (final (at, c) in r.beats) [at, c],
+              ],
+              if (r.noData != null) 'no_data': r.noData!.name,
+              'mean': r.mean,
+              'margin': r.margin,
+            },
+        ],
+        'shockable': [
+          for (final r in sig.shockRows)
+            {
+              't': r.t,
+              'p': r.p,
+              'p_vt': r.pVt,
+              'usable': r.usable,
+              'lead_off': r.leadOff,
+              if (r.noData != null) 'no_data': r.noData!.name,
+              'mean': r.mean,
+            },
+        ],
+        'rhythm': [
+          for (final r in sig.rhythmRows)
+            {
+              't': r.t,
+              'p': r.p == null ? [null, null, null] : [...r.p!],
+              'usable': r.usable,
+              'lead_off': r.leadOff,
+              if (r.noData != null) 'no_data': r.noData!.name,
+              'mean': r.mean,
+            },
+        ],
       };
 
       final expected = (c['expected'] as Map)['decoded'] as Map;
@@ -223,6 +329,161 @@ void main() {
           );
         }
       }
+
+      // 6. one filtered sample for every sample on the timeline (the wear
+      //    finished), NaN exactly where a sample is missing
+      expect(xf.length, n, reason: 'filtered samples');
+      final nanBefore = List<int>.filled(n + 1, 0);
+      for (var i = 0; i < n; i++) {
+        nanBefore[i + 1] = nanBefore[i] + (raw[i].isNaN ? 1 : 0);
+        if (raw[i].isNaN != xf[i].isNaN) {
+          fail('filtered sample $i: ${xf[i]}, the sample ${raw[i]}');
+        }
+      }
+      bool hasGap(int s, int e) => nanBefore[e] - nanBefore[s] > 0;
+      // 7. one gate row for every whole 5 s block on the grid from sample 0;
+      //    p null exactly where the block has a sample missing, else finite
+      const qlen = AiSignal.gateSamples;
+      final gateRows = sig.gateRows;
+      expect(gateRows.length, n ~/ qlen, reason: 'gate rows');
+      for (var k = 0; k < gateRows.length; k++) {
+        final r = gateRows[k];
+        expect(r.start, k * qlen, reason: 'gate row $k: start');
+        expect(
+          r.p == null,
+          hasGap(r.start, r.start + qlen),
+          reason: 'gate row $k: p ${r.p}',
+        );
+        expect(
+          r.p == null || r.p!.isFinite,
+          isTrue,
+          reason: 'gate row $k: p ${r.p}',
+        );
+      }
+      // 8. each window on its grid, every tick up to the last whole one;
+      //    no_data exactly where the window has a sample missing, and no
+      //    model output there
+      final lastTick = n ~/ AiSignal.tick * AiSignal.tick;
+      void grid(
+        String stage,
+        List<(int, int, GapCause?, bool)> rows,
+        int len,
+        int stride,
+      ) {
+        expect(
+          rows.length,
+          lastTick < len ? 0 : (lastTick - len) ~/ stride + 1,
+          reason: '$stage rows',
+        );
+        for (var k = 0; k < rows.length; k++) {
+          final (start, end, gap, out) = rows[k];
+          expect(start, k * stride, reason: '$stage row $k: start');
+          expect(end, start + len, reason: '$stage row $k: end');
+          expect(
+            gap != null,
+            hasGap(start, end),
+            reason: '$stage row $k: no_data $gap',
+          );
+          expect(
+            gap != null && out,
+            isFalse,
+            reason: '$stage row $k: a model output with no_data',
+          );
+        }
+      }
+
+      grid(
+        'beat',
+        [
+          for (final r in sig.beatRows)
+            (r.start, r.end, r.noData, r.beats.isNotEmpty || r.margin != null),
+        ],
+        AiSignal.beatSamples,
+        AiSignal.beatStride,
+      );
+      grid(
+        'shockable',
+        [
+          for (final r in sig.shockRows)
+            (r.start, r.end, r.noData, r.p != null || r.pVt != null),
+        ],
+        AiSignal.shockSamples,
+        AiSignal.shockStride,
+      );
+      grid(
+        'rhythm',
+        [
+          for (final r in sig.rhythmRows)
+            (r.start, r.end, r.noData, r.p != null),
+        ],
+        AiSignal.rhythmSamples,
+        AiSignal.rhythmStride,
+      );
+      for (final r in sig.shockRows) {
+        expect(
+          r.noData == null,
+          r.p != null,
+          reason: 'shockable at ${r.t}: p ${r.p}',
+        );
+        expect(
+          r.pVt != null,
+          r.p != null && r.p! >= const DecisionConfig().shockThreshold,
+          reason: 'shockable at ${r.t}: p ${r.p}, p_vt ${r.pVt}',
+        );
+      }
+      for (final r in sig.rhythmRows) {
+        expect(
+          r.noData == null,
+          r.p != null,
+          reason: 'rhythm at ${r.t}: p ${r.p}',
+        );
+      }
+      // 9. check 11 of version 1 with gaps: every mean finite, or null
+      //    only where a gate block the window reads has a sample missing;
+      //    the beat margin there only when the model ran, and finite then
+      bool readsGap(int s, int e) {
+        final to = e ~/ qlen < gateRows.length ? e ~/ qlen : gateRows.length;
+        for (var b = s ~/ qlen; b < to; b++) {
+          if (gateRows[b].p == null) return true;
+        }
+        return false;
+      }
+
+      for (final (stage, s, e, mean) in [
+        for (final r in sig.beatRows) ('beat', r.start, r.end, r.mean),
+        for (final r in sig.shockRows) ('shockable', r.start, r.end, r.mean),
+        for (final r in sig.rhythmRows) ('rhythm', r.start, r.end, r.mean),
+      ]) {
+        expect(
+          mean == null,
+          readsGap(s, e),
+          reason: '$stage at ${e / 250}: mean $mean',
+        );
+        expect(
+          mean == null || mean.isFinite,
+          isTrue,
+          reason: '$stage at ${e / 250}: mean $mean',
+        );
+      }
+      for (final r in sig.beatRows) {
+        expect(
+          r.margin != null,
+          r.noData == null && r.usable,
+          reason: 'beat at ${r.t}: margin ${r.margin}, usable ${r.usable}',
+        );
+        expect(
+          r.margin == null || r.margin!.isFinite,
+          isTrue,
+          reason: 'beat at ${r.t}: margin ${r.margin}',
+        );
+      }
+      // 10. no model got a value that is not a number (G6)
+      expect(inputs - inputsBefore, greaterThan(0), reason: 'model inputs');
+      expect(
+        notFinite - notFiniteBefore,
+        0,
+        reason: 'model inputs with a value that is not a number',
+      );
     });
   }
 }
@@ -561,4 +822,56 @@ Object? _jsonReady(Object? v) {
   if (v is Map) return v.map((k, u) => MapEntry(k as String, _jsonReady(u)));
   if (v is List) return v.map(_jsonReady).toList();
   return v;
+}
+
+/// app_reference.py mark_lead_off's check, on AiSignal with stand-in models:
+/// samples a tick has read cannot be marked lead off.
+void _leadOffCheck() {
+  final AiModels standIn = (
+    gate: (_) => 1.0,
+    beat: (w) => Float32List(w.length * BeatPost.classes.length),
+    shockable: (_) => 0.0,
+    rhythm: (_) => Float32List(3),
+    pVt: (_) => 0.5,
+  );
+  const p = PacketStream.periodS;
+  const off = DeviceConfig.leadOffAny;
+  // connected with the leads on, then [packets] packets in a row; the
+  // signal side and the last t
+  (AiSignal, double) started(int packets) {
+    final sig = AiSignal(standIn);
+    sig.timeline.connected(0.0);
+    sig.timeline.lead(0, 0.0);
+    var t = 0.0;
+    for (var k = 0; k < packets; k++) {
+      t = (k + 1) * p;
+      sig.timeline.packet(_pkt(100 + k), t);
+    }
+    return (sig, t);
+  }
+
+  group('mark_lead_off check', () {
+    test('samples still coming: a lead off marks the second before it', () {
+      final (sig, t) = started(1000); // 8000 samples
+      expect(sig.nextTick - AiSignal.tick, lessThan(8000 - 250));
+      sig.timeline.lead(off, t);
+      final f = sig.timeline.flags;
+      expect(f.sublist(7750, 8000).every((v) => v == 1), isTrue);
+      expect(f[7749], 0);
+    });
+    test('samples stopped, the second before not read yet: no error', () {
+      final (sig, t) = started(1000); // 8000 % 625 = 500, not under 250
+      sig.timeline.status(0, t); // not streaming: the samples stop
+      expect(sig.timeline.stopped, isTrue);
+      expect(sig.nextTick - AiSignal.tick, 7500);
+      sig.timeline.lead(off, t);
+      expect(sig.timeline.flags[7750], 1);
+    });
+    test('samples stopped, the second before read by a tick: an error', () {
+      final (sig, t) = started(1100); // 8800 % 625 = 50, under 250
+      sig.timeline.status(0, t);
+      expect(sig.nextTick - AiSignal.tick, 8750);
+      expect(() => sig.timeline.lead(off, t), throwsStateError);
+    });
+  });
 }

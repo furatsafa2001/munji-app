@@ -26,13 +26,18 @@ typedef TimelineGap = ({int first, int end, GapCause cause});
 /// - [measurements] holds each measurement's first sample.
 /// - A lead off marks the samples of the second before it off.
 ///
-/// Not here yet: the filter, the gate, the beat model and every window
-/// (the filter starts again after a gap, and a block or window with a
-/// sample missing runs no model: later stages). mark_lead_off's check that
-/// no window read the samples yet comes with them. The whole wear is kept,
-/// as the reference keeps it; wiring this to the device's stream will need
-/// it trimmed.
+/// The signal side (the filter, the gate, the beat model, ShockableNet and
+/// RhythmNet, and mark_lead_off's check that no tick read the samples yet)
+/// is lib/ai/ai_signal.dart, a [TimelineListener]. Not here: the app's
+/// clock (it waits for the engineer's test, stage 2b), and trimming the
+/// wear for live data: the whole wear is kept, as the reference keeps it.
 class AiTimeline {
+  /// [listener]: told of the timeline's changes as they happen (the
+  /// signal side); none, and the timeline runs on its own.
+  AiTimeline({this.listener});
+
+  final TimelineListener? listener;
+
   /// The patch's Bluetooth as this timeline reads it.
   final PacketStream stream = PacketStream();
 
@@ -69,6 +74,9 @@ class AiTimeline {
 
   /// Each run of missing samples, in order.
   List<TimelineGap> get gaps => List.unmodifiable(_gaps);
+
+  /// The samples stopped (a gap) and have not come back.
+  bool get stopped => _stopped;
 
   /// One Bluetooth notification on the ECG characteristic.
   void packet(List<int> data, double t) => _feed(stream.packet(data, t), t);
@@ -154,12 +162,14 @@ class AiTimeline {
     _raw.setRange(_n, _n + mv.length, mv);
     _n += mv.length;
     _now = _n;
+    listener?.samplesCame(mv);
   }
 
   void _stop(int now) {
     _now = math.max(_now, now);
     if (_stopped) return;
     _stopped = true;
+    listener?.samplesStopped();
   }
 
   void _missing(int n, GapCause cause, int now) {
@@ -177,17 +187,20 @@ class AiTimeline {
     } else {
       _gaps.add((first: first, end: _n, cause: cause));
     }
+    listener?.samplesMissing(n);
   }
 
   void _markLeadOff(int n) {
     final hi = _n;
     final lo = math.max(0, hi - n);
+    listener?.checkLeadOff(lo);
     for (var i = lo; i < hi; i++) {
       if (_flags[i] < 2) _flags[i] = 1;
     }
   }
 
   void _resume() {
+    listener?.samplesResumed(_pendingNew);
     if (_pendingNew) _measurements.add(_n);
     _stopped = _pendingNew = false;
   }
@@ -198,4 +211,28 @@ class AiTimeline {
     _raw = Float64List(size)..setRange(0, _n, _raw);
     _flags = Int8List(size)..setRange(0, _n, _flags);
   }
+}
+
+/// What the signal side hears from an [AiTimeline], in the order and at
+/// the places app_reference.py does it (push, stop, missing, _resume,
+/// mark_lead_off). The timeline has changed already when it is told,
+/// except for [checkLeadOff], which comes before the samples are marked.
+abstract interface class TimelineListener {
+  /// Samples came, [mv] (their flags and the timeline's length set).
+  void samplesCame(Float64List mv);
+
+  /// The samples stopped (a gap starts): once per gap.
+  void samplesStopped();
+
+  /// [n] missing samples took their place on the timeline (after
+  /// [samplesStopped]).
+  void samplesMissing(int n);
+
+  /// The samples come back after a gap, before they are added; in a new
+  /// measurement when [newMeasurement].
+  void samplesResumed(bool newMeasurement);
+
+  /// The samples from [first] to the timeline's end are about to be marked
+  /// lead off: throw if that is too late.
+  void checkLeadOff(int first);
 }

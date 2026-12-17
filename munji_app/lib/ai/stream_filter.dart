@@ -22,8 +22,8 @@ import 'dart:typed_data';
 /// each push.
 ///
 /// A new stream starts from a new StreamFilter or [reset]; [flush] does not
-/// reset. When the AI path starts a new stream (after a gap, for one) is not
-/// decided yet.
+/// reset. After a gap the AI path flushes it and starts a new one
+/// (lib/ai/ai_signal.dart, as app_reference.py).
 ///
 /// The constants are the golden file's "filter"
 /// (exports/app_reference_golden.json), copied here because the phone has no
