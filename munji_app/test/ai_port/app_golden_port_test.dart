@@ -11,6 +11,7 @@ import 'package:munji_app/ai/beat_segmenter.dart';
 import 'package:munji_app/ai/beat_windows.dart';
 import 'package:munji_app/ai/gate_frames.dart';
 import 'package:munji_app/ai/quality_gate.dart';
+import 'package:munji_app/ai/rhythm_net.dart';
 import 'package:munji_app/ai/shockable_net.dart';
 import 'package:munji_app/ai/stream_filter.dart';
 import 'package:munji_app/services/device_config.dart';
@@ -18,16 +19,16 @@ import 'package:munji_app/services/ecg_packet.dart';
 
 /// The AI port against munji-ai's golden file: the patch's Bluetooth packets
 /// of every case through the app's own parser, the AI path's filter, the
-/// quality gate, the beat model and ShockableNet, and the answers written to
-/// port.json for munji-ai's checker.
+/// quality gate, the beat model, ShockableNet and RhythmNet, and the answers
+/// written to port.json for munji-ai's checker.
 ///
 ///   flutter test test/ai_port/app_golden_port_test.dart
 ///
 /// then, in munji-ai with its .venv active (-B: no .pyc written there):
 ///
-///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate beat shockable
+///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate beat rhythm
 ///
-/// (APP: this app's folder, munji_app.)
+/// (shockable too, with the p_vt differences below; APP: this app's folder, munji_app.)
 ///
 /// MUNJI_GOLDEN       the golden file; read where it is, never copied here
 ///                    (default: munji-ai beside this repository's folder)
@@ -37,16 +38,18 @@ import 'package:munji_app/services/ecg_packet.dart';
 ///                    (default: beat_segmenter_golden.json beside MUNJI_GOLDEN)
 /// MUNJI_SHOCK_GOLDEN ShockableNet's own golden file, beside the model
 ///                    (default: shockable_net_golden.json beside MUNJI_GOLDEN)
+/// MUNJI_RHYTHM_GOLDEN RhythmNet's own golden file, beside the model
+///                    (default: rhythm_net_golden.json beside MUNJI_GOLDEN)
 /// MUNJI_NUMPY_BLOCKS a folder with numpy's gate inputs (manifest.json,
 ///                    blocks_in.f64, blocks_out.f32) to check normalize
 ///                    against bit for bit; that test is skipped without it
 /// MUNJI_CASES        case names, comma-separated (default: every case)
 /// MUNJI_PORT_OUT     where port.json goes (default: build/ai_port/port.json)
 ///
-/// Stages so far: decoded, filter, gate, beat, shockable. In shockable, p_vt
-/// is null: the VF/VT namer the reference runs where p >= 0.56 is stage
-/// 7-2, so the checker gives DIFFERS on p_vt in the cases that have one
-/// (synthetic/vf and synthetic/noise).
+/// Stages so far: decoded, filter, gate, beat, shockable, rhythm. In
+/// shockable, p_vt is null: the VF/VT namer the reference runs where
+/// p >= 0.56 is stage 7-2, so the checker gives DIFFERS on p_vt in the
+/// cases that have one (synthetic/vf and synthetic/noise).
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the model
   final env = Platform.environment;
@@ -58,6 +61,8 @@ void main() {
       '${goldenFile.parent.path}/beat_segmenter_golden.json');
   final shockGoldenFile = File(env['MUNJI_SHOCK_GOLDEN'] ??
       '${goldenFile.parent.path}/shockable_net_golden.json');
+  final rhythmGoldenFile = File(env['MUNJI_RHYTHM_GOLDEN'] ??
+      '${goldenFile.parent.path}/rhythm_net_golden.json');
   final numpyBlocks = env['MUNJI_NUMPY_BLOCKS'];
   final outFile = File(env['MUNJI_PORT_OUT'] ?? 'build/ai_port/port.json');
   // A port.json from an earlier run must never be checked as this run's:
@@ -98,10 +103,12 @@ void main() {
   late QualityGate gate;
   late BeatSegmenter beat;
   late ShockableNet shockable;
+  late RhythmNet rhythm;
   setUpAll(() async {
     gate = await QualityGate.fromAsset();
     beat = await BeatSegmenter.fromAsset();
     shockable = await ShockableNet.fromAsset();
+    rhythm = await RhythmNet.fromAsset();
     // the runtime that loaded, as its library reports itself
     // ignore: avoid_print
     print('the gate runs on LiteRT ${Interpreter.version} '
@@ -112,6 +119,7 @@ void main() {
     gate.close();
     beat.close();
     shockable.close();
+    rhythm.close();
     outFile.parent.createSync(recursive: true);
     outFile.writeAsStringSync(jsonEncode(_jsonReady({'cases': port})));
     // ignore: avoid_print
@@ -328,6 +336,58 @@ void main() {
         ' (tolerance $tolerance)');
   });
 
+  test("the RhythmNet asset is munji-ai's exports/rhythm_net.tflite, "
+      'byte for byte', () async {
+    final data = await rootBundle.load(RhythmNet.asset);
+    final ours =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final theirs = File('${rhythmGoldenFile.parent.path}/rhythm_net.tflite')
+        .readAsBytesSync();
+    expect(ours.length, theirs.length, reason: 'bytes');
+    var first = -1;
+    for (var i = 0; i < ours.length && first < 0; i++) {
+      if (ours[i] != theirs[i]) first = i;
+    }
+    expect(first, -1, reason: 'first byte that differs');
+  });
+
+  test('RhythmNet on its own: rhythm_net_golden.json', () {
+    final g =
+        jsonDecode(rhythmGoldenFile.readAsStringSync()) as Map<String, dynamic>;
+    final tolerance = ((golden['tolerances'] as Map)['p'] as num).toDouble();
+    const order = ['NSR', 'AF', 'OTHER'];
+    expect(g['output_order'], order, reason: 'output_order');
+    final rc = (g['cases'] as List).cast<Map<String, dynamic>>();
+    expect(rc.length, 20, reason: 'cases');
+    var worst = 0.0;
+    var at = '';
+    for (var i = 0; i < rc.length; i++) {
+      final input = Float32List.fromList([
+        for (final v in rc[i]['input'] as List) (v as num).toDouble(),
+      ]);
+      final expected = [
+        for (final v in rc[i]['expected'] as List) (v as num).toDouble(),
+      ];
+      expect(expected.length, 3, reason: 'case $i: expected');
+      final p = rhythm.run(input);
+      for (var j = 0; j < 3; j++) {
+        final what = 'case $i (${rc[i]['label']}): P(${order[j]}) ${p[j]}, '
+            'expected ${expected[j]}';
+        expect(p[j].isFinite, isTrue, reason: what);
+        final d = (p[j] - expected[j]).abs();
+        if (d > worst) {
+          worst = d;
+          at = what;
+        }
+        expect(d, lessThanOrEqualTo(tolerance), reason: what);
+      }
+    }
+    // ignore: avoid_print
+    print('RhythmNet on its own: ${rc.length} cases, largest |p - '
+        'expected| ${worst.toStringAsExponential(2)}${at.isEmpty ? '' : ' at $at'}'
+        ' (tolerance $tolerance)');
+  });
+
   for (final c in cases) {
     final name = c['name'] as String;
 
@@ -347,11 +407,14 @@ void main() {
       final windows = <BeatWindow>[];
       final shocker = ShockableWindower();
       final shockWindows = <BeatWindow>[];
+      final rhythmer = RhythmWindower();
+      final rhythmWindows = <BeatWindow>[];
       void take(Float64List y) {
         filtered.addAll(y);
         frames.addAll(framer.push(y));
         windows.addAll(windower.push(y));
         shockWindows.addAll(shocker.push(y));
+        rhythmWindows.addAll(rhythmer.push(y));
       }
 
       final ai = AiInput((first, mv) {
@@ -401,6 +464,9 @@ void main() {
       final shockRows = [
         for (final w in shockWindows) _shockRow(shockable, w, p5, offRuns, fs),
       ];
+      final rhythmRows = [
+        for (final w in rhythmWindows) _rhythmRow(rhythm, w, p5, offRuns, fs),
+      ];
 
       port[name] = {
         'decoded': {'samples': ai.count, 'mv': decoded},
@@ -410,6 +476,7 @@ void main() {
         'gate': gateRows,
         'beat': beatRows,
         'shockable': shockRows,
+        'rhythm': rhythmRows,
       };
       filteredOf[name] = Float64List.fromList(filtered);
       framesOf[name] = frames;
@@ -564,6 +631,37 @@ void main() {
         expect(shockRows[k]['p_vt'], isNull,
             reason: 'shockable row $k: p_vt');
       }
+      // 14. one RhythmNet row for every 30 s window ending on the 15 s
+      //     grid, as many as the golden file has, at the same t; each
+      //     window is the filtered samples [start, end), bit for bit; the
+      //     three probabilities and mean finite
+      const rw = RhythmWindower.windowSamples;
+      const rs = RhythmWindower.strideSamples;
+      final expectedRhythm = (c['expected'] as Map)['rhythm'] as List;
+      expect(rhythmWindows.length,
+          ai.count < rw ? 0 : (ai.count - rw) ~/ rs + 1,
+          reason: 'rhythm rows');
+      expect(rhythmRows.length, expectedRhythm.length,
+          reason: "rhythm rows, the golden file's");
+      for (var k = 0; k < rhythmWindows.length; k++) {
+        expect(rhythmWindows[k].start, k * rs,
+            reason: 'rhythm window $k: start');
+        expect(rhythmWindows[k].end, k * rs + rw,
+            reason: 'rhythm window $k: end');
+        expect(rhythmRows[k]['t'], (expectedRhythm[k] as Map)['t'],
+            reason: "rhythm row $k: t, the golden file's");
+        expect(
+            _firstDifference(rhythmWindows[k].samples,
+                Float64List.sublistView(perPacket, k * rs, k * rs + rw)),
+            -1,
+            reason: 'rhythm window $k: first sample not the filtered one');
+        final p = rhythmRows[k]['p'] as List<double>;
+        final mean = rhythmRows[k]['mean'] as double?;
+        expect(p.length == 3 && p.every((v) => v.isFinite), isTrue,
+            reason: 'rhythm row $k: p $p');
+        expect(mean != null && mean.isFinite, isTrue,
+            reason: 'rhythm row $k: mean $mean');
+      }
     });
   }
 
@@ -669,6 +767,28 @@ Map<String, Object?> _shockRow(ShockableNet model, BeatWindow w,
     't': w.end / fs,
     'p': model.run(GateFramer.normalize(w.samples)),
     'p_vt': null,
+    'usable': judged.usable,
+    'lead_off': leadOff,
+    'mean': judged.mean,
+  };
+}
+
+/// One RhythmNet window's row, as munji-ai's app_reference.py _rhythm and
+/// export/app_golden.py answers write it: t (the window's end, s), p
+/// ([P(NSR), P(AF), P(OTHER)]; the model runs on every window, usable or
+/// not), usable and mean (the gate's mean P(usable) over the window's 6
+/// blocks against config.GATE_MIN_P["rhythm"]), and lead_off (true when
+/// a sample of the window came in a packet with a lead off; version 1
+/// always reports the lead, so never null).
+Map<String, Object?> _rhythmRow(RhythmNet model, BeatWindow w,
+    List<double> p5, List<List<int>> offRuns, int fs) {
+  final judged =
+      BeatPost.judge(p5, w.start, w.end, line: BeatPost.rhythmLine);
+  const k = DeviceConfig.samplesPerPacket;
+  final leadOff = offRuns.any((r) => r[0] * k < w.end && r[1] * k > w.start);
+  return {
+    't': w.end / fs,
+    'p': <double>[...model.run(GateFramer.normalize(w.samples))],
     'usable': judged.usable,
     'lead_off': leadOff,
     'mean': judged.mean,
