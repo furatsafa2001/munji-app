@@ -9,6 +9,7 @@ import 'background_monitor.dart';
 import 'device_config.dart';
 import 'device_service.dart';
 import 'ecg_packet.dart';
+import 'link_counter.dart';
 
 // EcgPacket moved to ecg_packet.dart (no Flutter import, so tests can parse
 // packets); re-exported so every file that imports this one still sees it.
@@ -115,12 +116,19 @@ class RealMunjiDeviceService implements MunjiDeviceService {
   String? _firmware;
   String? get firmwareVersion => _firmware;
 
-  int? _lastSequence;
-  int _droppedPackets = 0;
-  int get droppedPackets => _droppedPackets;
+  /// The link's packet counts, by the team's rule (PacketStream). Replaced
+  /// by [forget], because the next patch is another device.
+  LinkCounter _linkCounter = LinkCounter();
 
-  int _packetsReceived = 0;
-  int get packetsReceived => _packetsReceived;
+  /// Packets lost since [resetCounters]: those the sequence proves were sent
+  /// and not received, within one connection. A duplicate, a new measurement
+  /// (a lead off, the charger, switched off, a restart) and the gap before a
+  /// connection's first packet are not counted ([LinkCounter.lost]).
+  int get droppedPackets => _linkCounter.lost;
+
+  /// Packets received since [resetCounters], a duplicate not counted
+  /// ([LinkCounter.received]).
+  int get packetsReceived => _linkCounter.received;
 
   /// The engineer's link numbers for the live readings screen, beside
   /// [droppedPackets]: the AI path's reading of the same events
@@ -154,14 +162,12 @@ class RealMunjiDeviceService implements MunjiDeviceService {
 
   /// Zero the link counters. Used by the live readings screen so a test run
   /// starts from a clean count.
-  void resetCounters() {
-    _droppedPackets = 0;
-    _packetsReceived = 0;
-  }
+  void resetCounters() => _linkCounter.reset();
 
   /// Device status flags, see DeviceConfig.chargingCharacteristicUuid.
   void _onCharging(List<int> v) {
     if (v.isEmpty) return;
+    _linkCounter.status(v.first);
     bench?.status(v.first);
     final f = v.first;
     final charging = (f & 0x01) != 0;
@@ -474,11 +480,10 @@ class RealMunjiDeviceService implements MunjiDeviceService {
       );
       debugPrint('[ble] connected to ${device.platformName}');
 
-      // A new link may restart the firmware's counter. Without this reset the
-      // first packet after a reconnect reads as thousands of dropped ones.
-      _lastSequence = null;
-      // The bench keeps its last sequence: it is what counts the packets
-      // lost while the link was down (ble_packets.py, PacketStream).
+      // The counter and the bench keep their last sequence (ble_packets.py,
+      // PacketStream): the counter does not count the gap before this link's
+      // first packet, the bench does.
+      _linkCounter.connected();
       bench?.connected();
 
       await _connSub?.cancel();
@@ -486,6 +491,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
         if (s == BluetoothConnectionState.disconnected) {
           debugPrint('[ble] disconnected — retrying');
           _connectedAt = null;
+          _linkCounter.disconnected();
           bench?.disconnected();
           _emit(_state.copyWith(phase: DevicePhase.reconnecting));
           Future.delayed(const Duration(seconds: 3), () {
@@ -593,19 +599,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
     }
 
     final sequence = unpacked.sequence;
-
-    // Firmware counts up and wraps at 16 bits. A jump means the radio dropped
-    // packets — worth surfacing, since gaps in an ECG matter clinically.
-    if (_lastSequence != null) {
-      final expected = (_lastSequence! + 1) & 0xFFFF;
-      if (sequence != expected) {
-        final gap = (sequence - expected) & 0xFFFF;
-        _droppedPackets += gap;
-        debugPrint('[ble] dropped $gap packet(s)');
-      }
-    }
-    _lastSequence = sequence;
-    _packetsReceived++;
+    _linkCounter.packet(bytes);
 
     if (!_ecg.isClosed) {
       _ecg.add(EcgPacket(
@@ -636,6 +630,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
     _lastLeads = status;
     if (!_leads.isClosed) _leads.add(status);
     if (changed) debugPrint('[ble] leads attached: ${status.allAttached}');
+    _linkCounter.lead(bytes.first);
     bench?.lead(bytes.first);
   }
 
@@ -674,9 +669,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
     _device = null;
     _serial = null;
     _firmware = null;
-    _lastSequence = null;
-    _droppedPackets = 0;
-    _packetsReceived = 0;
+    _linkCounter = LinkCounter();
     _connectedAt = null;
     _batteryAt = null;
     _lastLeads = null;
