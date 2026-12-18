@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'rate_rules.dart';
 
 // munji_ai/rules/beat_match.py: the beat window's sizes, the best
@@ -94,4 +96,264 @@ Float64List _z(List<double> a, int start, int n) {
     d[i] = d[i] / by;
   }
   return d;
+}
+
+// ------------------------------------------------- the patch-on template (7-4)
+// beat_match.py's beat_windows, stretch_template, dominant_template,
+// calibrations, Template and first_template, for patch-on
+// (lib/ai/patch_on.dart) and the P wave (p_wave.dart learn). Not here:
+// match, unlike, match_either, TemplateUpdater and TemplateGuard (7-7).
+
+/// beat_match.CAL_SEC: the calibration stretch, in seconds.
+const double calSec = 10.0;
+
+/// beat_match.CAL_BPM: the calibration stretch's rate, from lo to hi bpm.
+const ({double lo, double hi}) calBpm = (lo: 40.0, hi: 100.0);
+
+/// beat_match.CAL_MIN_BEATS.
+const int calMinBeats = 6;
+
+/// beat_match.CAL_MATCH: "one shape", a correlation of this or more ...
+const double calMatch = 0.90;
+
+/// beat_match.CAL_SHARE: ... for this share of the beats with the median
+/// beat (taken at once) ...
+const double calShare = 0.80;
+
+/// beat_match.CAL_DOMINANT: ... or for this share of them with the main
+/// shape.
+const double calDominant = 0.60;
+
+/// beat_match.TEMPLATE_VERSION: the stored form's version.
+const int templateVersion = 1;
+
+/// Called with every beat and template [bestCorrEach] compares, before it
+/// does; null in the app. For a test that looks at how close the
+/// correlations come to a decision.
+@visibleForTesting
+void Function(List<double> ext, List<double> tpl)? corrWatch;
+
+/// beat_match.best_corr with_shift on many beats: [bestCorr] of each row
+/// of [ext] with [tpl], in order; (r, k) as numpy gives them.
+({Float64List r, Int32List k}) bestCorrEach(
+  List<List<double>> ext,
+  List<double> tpl,
+) {
+  final r = Float64List(ext.length);
+  final k = Int32List(ext.length);
+  for (var i = 0; i < ext.length; i++) {
+    corrWatch?.call(ext[i], tpl);
+    final (c, at) = bestCorr(ext[i], tpl);
+    r[i] = c;
+    k[i] = at;
+  }
+  return (r: r, k: k);
+}
+
+/// beat_match.beat_windows: the [peaks] kept and, for each, the
+/// sizes(fs).len + 2 lag samples of [x] from pre + lag before it (the beat
+/// window plus room to shift it). Beats too close to either end of x are
+/// dropped.
+({List<int> peaks, List<Float64List> ext}) beatWindows(
+  List<double> x,
+  List<int> peaks,
+  int fs,
+) {
+  final s = sizes(fs);
+  final n = s.len + 2 * s.lag;
+  final p = <int>[];
+  final ext = <Float64List>[];
+  for (final q in peaks) {
+    if (q - s.pre - s.lag >= 0 && q - s.pre + s.len + s.lag <= x.length) {
+      p.add(q);
+      ext.add(Float64List(n)..setRange(0, n, x, q - s.pre - s.lag));
+    }
+  }
+  return (peaks: p, ext: ext);
+}
+
+/// beat_match.stretch_template: the stretch's median beat if [calShare] of
+/// its beats match it at [calMatch] or more, else null. [ext] as
+/// [beatWindows] gives it; [len] and [lag] as [sizes].
+Float64List? stretchTemplate(List<Float64List> ext, int len, int lag) {
+  if (ext.length < calMinBeats) return null;
+  final med = _columnMedian(ext, List.filled(ext.length, lag), len);
+  final c = bestCorrEach(ext, med);
+  final good = [
+    for (var i = 0; i < ext.length; i++)
+      if (c.r[i] >= calMatch) i,
+  ];
+  if (good.length / ext.length < calShare) return null;
+  return _columnMedian(
+    [for (final i in good) ext[i]],
+    [for (final i in good) c.k[i]],
+    len,
+  );
+}
+
+/// beat_match.dominant_template: the median of the stretch's main shape if
+/// it holds [calDominant] of the beats, else null. The main shape is the
+/// beat that most beats match at [calMatch] or more (ties: the one they
+/// match best, the first of equals); a stretch that [stretchTemplate]
+/// accepts is taken as it would be.
+Float64List? dominantTemplate(List<Float64List> ext, int len, int lag) {
+  final n = ext.length;
+  if (n < calMinBeats) return null;
+  final quick = stretchTemplate(ext, len, lag);
+  if (quick != null) return quick;
+  final rows = [
+    for (var i = 0; i < n; i++)
+      bestCorrEach(ext, Float64List.sublistView(ext[i], lag, lag + len)).r,
+  ];
+  // (R >= CAL_MATCH).sum(axis=1) + 1e-3 * R.mean(axis=1), its argmax
+  final score = [
+    for (final r in rows)
+      r.where((v) => v >= calMatch).length + 1e-3 * npMean(r),
+  ];
+  final m = _argmax(score);
+  final good = [
+    for (var j = 0; j < n; j++)
+      if (rows[m][j] >= calMatch) j,
+  ];
+  if (good.length < calMinBeats || good.length / n < calDominant) return null;
+  final sel = [for (final j in good) ext[j]];
+  final c = bestCorrEach(sel, Float64List.sublistView(ext[m], lag, lag + len));
+  return _columnMedian(sel, c.k, len);
+}
+
+/// One [calSec] stretch that qualifies: from [start] to [end] seconds, and
+/// its template.
+typedef Calibration = ({double start, double end, Float64List waveform});
+
+/// beat_match.calibrations: (stretches, counts): every [calSec] stretch,
+/// counted from t = 0, that qualifies by rate and shape; and how many
+/// stretches there were, how many had the rate, how many also one shape.
+/// [t]: each beat's time in seconds (sorted); [ext]: [beatWindows]' samples
+/// for those beats.
+///
+/// The stretches' edges are numpy's arange(0.0, t[-1] + calSec, calSec):
+/// ceil((t[-1] + calSec) / calSec) of them, the k-th k x calSec; each beat
+/// goes to a stretch by searchsorted ([bisectLeft]).
+(List<Calibration>, Map<String, int>) calibrations(
+  List<double> t,
+  List<Float64List> ext,
+  int fs,
+) {
+  final s = sizes(fs);
+  final out = <Calibration>[];
+  final n = {'stretches': 0, 'rate': 0, 'shape': 0};
+  if (t.length < calMinBeats) return (out, n);
+  final count = ((t.last + calSec - 0.0) / calSec).ceil();
+  final edges = [for (var k = 0; k < count; k++) 0.0 + k * calSec];
+  final idx = [for (final e in edges) bisectLeft(t, e)];
+  n['stretches'] = edges.length - 1;
+  for (var k = 0; k < edges.length - 1; k++) {
+    final i = idx[k], j = idx[k + 1];
+    if (j - i < calMinBeats || t[j - 1] <= t[i]) continue;
+    final bpm = 60.0 * (j - i - 1) / (t[j - 1] - t[i]);
+    if (!(calBpm.lo <= bpm && bpm <= calBpm.hi)) continue;
+    n['rate'] = n['rate']! + 1;
+    final tpl = dominantTemplate(ext.sublist(i, j), s.len, s.lag);
+    if (tpl != null) {
+      n['shape'] = n['shape']! + 1;
+      out.add((start: edges[k], end: edges[k + 1], waveform: tpl));
+    }
+  }
+  return (out, n);
+}
+
+/// beat_match.Template: the patient's own beat, sizes(fs).len samples at
+/// [fs], learnt from [start] to [end] seconds after the patch went on (or
+/// after the search's start).
+class Template {
+  Template({
+    required this.waveform,
+    required this.fs,
+    required this.start,
+    required this.end,
+  });
+
+  /// Template.from_dict: back from [toJson]. Refuses another version, a
+  /// length that does not fit fs, or a value that is not finite (a null is
+  /// NaN, as numpy reads it): a stored template the code cannot read is
+  /// not used.
+  factory Template.fromJson(Map<String, dynamic> d) {
+    if (d['version'] != templateVersion) {
+      throw FormatException(
+        'template version ${d['version']}, expected $templateVersion',
+      );
+    }
+    final fs = (d['fs'] as num).toInt();
+    final w = Float64List.fromList([
+      for (final e in d['waveform'] as List)
+        e == null ? double.nan : (e as num).toDouble(),
+    ]);
+    if (w.length != sizes(fs).len || !w.every((v) => v.isFinite)) {
+      throw FormatException(
+        'template of ${w.length} samples does not fit fs $fs',
+      );
+    }
+    return Template(
+      waveform: w,
+      fs: fs,
+      start: (d['start'] as num).toDouble(),
+      end: (d['end'] as num).toDouble(),
+    );
+  }
+
+  final Float64List waveform;
+  final int fs;
+  final double start;
+  final double end;
+
+  /// Template.to_dict: a JSON-ready form to keep on the phone.
+  Map<String, Object> toJson() => {
+    'version': templateVersion,
+    'fs': fs,
+    'start': start,
+    'end': end,
+    'waveform': [...waveform],
+  };
+}
+
+/// beat_match.first_template: the patch-on template, the first stretch of
+/// [calibrations] that does not overlap any (start s, end s) of [blocked];
+/// null when there is none.
+Template? firstTemplate(
+  List<double> t,
+  List<Float64List> ext,
+  int fs, [
+  List<(double, double)> blocked = const [],
+]) {
+  final (cal, _) = calibrations(t, ext, fs);
+  for (final c in cal) {
+    if (!blocked.any((b) => b.$1 < c.end && c.start < b.$2)) {
+      return Template(waveform: c.waveform, fs: fs, start: c.start, end: c.end);
+    }
+  }
+  return null;
+}
+
+/// numpy's median over axis 0 of each row's [len] samples from its shift:
+/// rows[i][shift[i] + j] for column j ([npMedian]).
+Float64List _columnMedian(List<List<double>> rows, List<int> shift, int len) {
+  final out = Float64List(len);
+  final col = List<double>.filled(rows.length, 0.0);
+  for (var j = 0; j < len; j++) {
+    for (var i = 0; i < rows.length; i++) {
+      col[i] = rows[i][shift[i] + j];
+    }
+    out[j] = npMedian(col);
+  }
+  return out;
+}
+
+/// numpy's argmax: the first of the largest; a NaN wins, the first one.
+int _argmax(List<double> a) {
+  var at = 0;
+  for (var i = 1; i < a.length; i++) {
+    if (a[at].isNaN) break;
+    if (a[i].isNaN || a[i] > a[at]) at = i;
+  }
+  return at;
 }

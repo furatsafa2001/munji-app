@@ -25,6 +25,7 @@ final AiModels standInModels = (
   shockable: (_) => 0.0,
   rhythm: (_) => Float32List(3),
   pVt: (_) => 0.5,
+  wide: (_) => 0.0,
 );
 
 /// One event of a case: its time on the phone's clock, its kind, its value,

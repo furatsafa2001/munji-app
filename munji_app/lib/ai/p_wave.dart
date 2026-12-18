@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'beat_match.dart' as bm;
+import 'patch_on.dart' as po;
 import 'rate_rules.dart';
 
 // munji_ai/rules/p_wave.py: the patient's own P wave, as the phone keeps it
@@ -134,4 +135,100 @@ double _ptp(List<double> a, int start, int n) {
     if (a[i] < lo) lo = a[i];
   }
   return hi - lo;
+}
+
+// ------------------------------------------------- learning it (7-4)
+// p_wave.py's learn and from_signal: the P wave of the patch-on stretch,
+// learnt with the patch-on template (lib/ai/patch_on.dart).
+
+/// p_wave.SEARCH_FROM_SEC: Philips' P-wave search area, 200 ms wide ...
+const double searchFromSec = 0.32;
+
+/// p_wave.SEARCH_TO_SEC: ... ending 120 ms before R.
+const double searchToSec = 0.12;
+
+/// p_wave.MIN_SHARE_OF_R: Philips, a P wave is at least 1/32 of the R-wave
+/// height.
+const double minShareOfR = 1.0 / 32.0;
+
+/// p_wave.learn: the P wave of the patch-on stretch. [peaks]: the R peaks
+/// the template was learnt from (samples of [x]); [tpl]: the template
+/// (beat_match.dart Template). Null when there is no steady P wave of
+/// [minShareOfR] of the QRS.
+PWave? learn(List<double> x, int fs, List<int> peaks, bm.Template? tpl) {
+  if (tpl == null) return null;
+  final lag = bm.sizes(fs).lag;
+  final w = bm.beatWindows(x, peaks, fs);
+  final idx = <int>[];
+  for (var i = 0; i < w.peaks.length; i++) {
+    final t = w.peaks[i] / fs;
+    if (t >= tpl.start && t < tpl.end) idx.add(i);
+  }
+  if (idx.length < bm.calMinBeats) return null;
+  final c = bm.bestCorrEach([for (final i in idx) w.ext[i]], tpl.waveform);
+  // R, aligned on the template
+  final a = pyRound(searchFromSec * fs), b = pyRound(searchToSec * fs);
+  final centres = [
+    for (var j = 0; j < idx.length; j++)
+      if (c.r[j] >= bm.calMatch) w.peaks[idx[j]] + (c.k[j] - lag),
+  ].where((r) => r - a >= 0).toList();
+  if (centres.length < bm.calMinBeats) return null;
+  final area = Float64List(a - b + 1);
+  final col = List<double>.filled(centres.length, 0.0);
+  for (var j = 0; j < area.length; j++) {
+    for (var i = 0; i < centres.length; i++) {
+      col[i] = x[centres[i] - a + j];
+    }
+    area[j] = npMedian(col);
+  }
+  final mid = npMedian(area);
+  var peak = 0; // numpy's argmax of |area - median|: the first of the largest
+  for (var j = 1; j < area.length; j++) {
+    if ((area[j] - mid).abs() > (area[peak] - mid).abs()) peak = j;
+  }
+  final before = a - peak; // samples from the P wave's peak to R
+  final half = pyRound(pHalfSec * fs), len = pLen(fs);
+  final n = len + 2 * lag;
+  final rows = <Float64List>[
+    for (final r in centres)
+      if (r - before - half - lag >= 0 &&
+          r - before - half - lag + n <= x.length)
+        Float64List(n)..setRange(0, n, x, r - before - half - lag),
+  ];
+  if (rows.length < bm.calMinBeats) return null;
+  final ptpl = bm.stretchTemplate(rows, len, lag);
+  if (ptpl == null ||
+      _ptp(ptpl, 0, ptpl.length) <
+          minShareOfR * _ptp(tpl.waveform, 0, tpl.waveform.length)) {
+    return null;
+  }
+  return PWave(
+    p: ptpl,
+    qrs: Float64List.fromList(tpl.waveform),
+    fs: fs,
+    beforeRSec: before / fs,
+    start: tpl.start,
+    end: tpl.end,
+  );
+}
+
+/// p_wave.from_signal: the P wave as the app learns it at patch-on, on
+/// patch_on.dart templatesFromSignal's beats and patch-on stretch (the
+/// first qualifying 10 s within [searchSec], all of [x] when null, outside
+/// the [blocked] (start, end) spans in seconds).
+PWave? fromSignal(
+  Float64List x,
+  int fs, [
+  List<(double, double)> blocked = const [],
+  double? searchSec,
+]) {
+  final peaks = po.detectAll(
+    x,
+    fs,
+    end: searchSec == null ? null : (searchSec * fs).toInt(),
+  );
+  final w = bm.beatWindows(x, peaks, fs);
+  if (w.peaks.length < bm.calMinBeats) return null;
+  final t = [for (final p in w.peaks) p / fs];
+  return learn(x, fs, w.peaks, bm.firstTemplate(t, w.ext, fs, blocked));
 }

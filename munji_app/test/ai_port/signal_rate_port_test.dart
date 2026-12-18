@@ -38,13 +38,16 @@ import 'golden_v2_feed.dart';
 ///    lead_off, findings (kinds, in order; [] with no report), beats
 ///    (report.nBeats; 0 with no report) and no_data exactly; mean within
 ///    1e-4 (the golden's p tolerance), null equal to null.
-/// C. p_wave is not compared: false here until patch-on (7-4) sets pWave.
-///    The rows where the golden says true are counted.
+/// C. p_wave (7-4, patch-on sets pWave): each rate row's the golden's, one
+///    for one. (Until 7-4 it was counted, not compared: false here.)
 /// D. gap/restart with standInModels and pWave set before the first event to
 ///    the P wave stored for synthetic/clean (PWave.fromJson): every rate row
 ///    ending at or before the second measurement's first sample (its tick
-///    ran before the samples came back) has pWave true, every row after it
-///    false, and pWave is null at the end.
+///    ran before the samples came back) has pWave true; every row after it
+///    false until the tick where the second measurement's patch-on finds
+///    its template, and from that tick as that record's p_wave; pWave at
+///    the end as that record. (Until 7-4: every row after it false, and
+///    pWave null at the end.)
 ///
 /// Expected (18 December 2026, written before the first run; the task
 /// file's, 7-6c):
@@ -94,6 +97,25 @@ import 'golden_v2_feed.dart';
 ///   Planted changes, undone after: the beat check's centres the N beats
 ///   only, the rate row's usable at the morphology line, a new measurement
 ///   not clearing pWave: A 717 of 778, B 2,567 of 2,728, D 0 of 63 false.
+///
+/// Expected (18 December 2026, written before the first run; the task
+/// file's, 7-4: patch-on in AiSignal, C and D as above):
+///   A and B as before: 778 of 778, 2,728 of 2,728 (the P wave changes no
+///   finding and no beat count in these cases).
+///   C. p_wave the golden's in 2,728 of 2,728 rows, true in 2,125.
+///   D. Measurements [0, 36248]; the rows before it all true; the rows
+///      after it false until the second patch-on (the golden: t 185.0,
+///      p_wave true), true from it; pWave set at the end.
+///
+/// Result (18 December 2026, munji-app 859a2ec plus 7-4, munji_ai 068b3a6;
+/// the first run, nothing changed after it):
+///   A. 778 of 778. B. 2,728 of 2,728.
+///   C. 2,728 of 2,728 rows the same; true in 2,125, here and in the golden.
+///   D. Measurements [0, 36248]: 42 of 42 rows before it true; after it 16
+///      of 16 false up to the second patch-on (t 185.0, p_wave true), 47 of
+///      47 true from it; pWave set at the end. As expected.
+///   Time, this file alone on a Windows computer (debug test run): 35.4 s
+///   for the 26 cases; main on the same computer 34.0 s.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the models
   final env = Platform.environment;
@@ -146,6 +168,7 @@ void main() {
       shockable: standInModels.shockable,
       rhythm: standInModels.rhythm,
       pVt: standInModels.pVt,
+      wide: standInModels.wide,
     );
     for (final c in cases) {
       final name = c['name'] as String;
@@ -317,18 +340,34 @@ void main() {
     });
   });
 
-  test('C. p_wave: counted, not compared', () {
-    var golden = 0, port = 0;
+  test('C. p_wave: each row the golden\'s', () {
+    var total = 0, same = 0, golden = 0, port = 0;
+    final first = <String>[];
     for (final r in runs.values) {
-      golden += r.rate.where((w) => w['p_wave'] == true).length;
-      port += r.sig.rateRows.where((row) => row.pWave).length;
+      expect(r.sig.rateRows.length, r.rate.length, reason: r.name);
+      for (var i = 0; i < r.rate.length; i++) {
+        final want = r.rate[i]['p_wave'] as bool;
+        final got = r.sig.rateRows[i].pWave;
+        total++;
+        if (want) golden++;
+        if (got) port++;
+        if (got == want) {
+          same++;
+        } else if (first.length < 5) {
+          first.add('${r.name} at ${r.rate[i]['t']}: $got, expected $want');
+        }
+      }
     }
-    say('C. p_wave true: the golden $golden rows, here $port');
+    say(
+      'C. p_wave: $same of $total rows the same; true: the golden $golden, '
+      'here $port${first.isEmpty ? '' : '; first: ${first.join('; ')}'}',
+    );
+    expect(same, total);
+    expect(total, 2728);
     expect(golden, 2125);
-    expect(port, 0);
   });
 
-  test('D. a new measurement clears the P wave', () {
+  test('D. a new measurement clears the P wave until its own patch-on', () {
     final stored =
         (jsonDecode(reFile.readAsStringSync())['cases'] as List)
                 .cast<Map<String, dynamic>>()
@@ -352,23 +391,42 @@ void main() {
       for (final row in sig.rateRows)
         if (second != null && row.end <= second) row,
     ];
+    // the second measurement's patch-on: its tick and its p_wave
+    final rec = sig.patchOn;
+    final found = rec.t;
+    final cleared = [
+      for (final row in sig.rateRows)
+        if ((second == null || row.end > second) &&
+            (found == null || row.t < found))
+          row,
+    ];
     final after = [
       for (final row in sig.rateRows)
-        if (second == null || row.end > second) row,
+        if ((second == null || row.end > second) &&
+            found != null &&
+            row.t >= found)
+          row,
     ];
     final beforeTrue = before.where((row) => row.pWave).length;
-    final afterFalse = after.where((row) => !row.pWave).length;
+    final clearedFalse = cleared.where((row) => !row.pWave).length;
+    final afterAsIt = after.where((row) => row.pWave == rec.pWave).length;
     say(
       'D. new measurement: measurements $m; before it $beforeTrue of '
-      '${before.length} rows pWave true, after it $afterFalse of '
-      '${after.length} false; pWave at the end ${sig.pWave}',
+      '${before.length} rows pWave true; after it $clearedFalse of '
+      '${cleared.length} false up to the second patch-on (t $found, p_wave '
+      '${rec.pWave}), $afterAsIt of ${after.length} as it from there; pWave '
+      'at the end ${sig.pWave == null ? 'null' : 'set'}',
     );
     expect(m.length, 2);
+    expect(sig.patchOns.length, 1);
+    expect(rec.measurement, 1);
     expect(before, isNotEmpty);
+    expect(cleared, isNotEmpty);
     expect(after, isNotEmpty);
     expect(beforeTrue, before.length);
-    expect(afterFalse, after.length);
-    expect(sig.pWave, isNull);
+    expect(clearedFalse, cleared.length);
+    expect(afterAsIt, after.length);
+    expect(sig.pWave != null, rec.pWave);
   });
 }
 
