@@ -13,9 +13,11 @@ import 'package:munji_app/ai/quality_gate.dart';
 import 'package:munji_app/ai/rhythm_net.dart';
 import 'package:munji_app/ai/shockable_net.dart';
 import 'package:munji_app/ai/vfvt_namer.dart';
+import 'package:munji_app/ai/wide_baseline.dart';
 import 'package:munji_app/services/device_config.dart';
 
 import 'golden_test_timeout.dart';
+import 'patch_on_check.dart';
 
 // The tests against munji-ai's golden file version 2, moved here from
 // app_golden_v2_port_test.dart (what it runs is described there) so the
@@ -111,6 +113,7 @@ void goldenV2Tests(GoldenV2Files files) {
   late ShockableNet shockable;
   late RhythmNet rhythm;
   late VfvtNamer namer;
+  late WideBaseline wideBaseline;
   var inputs = 0;
   var notFinite = 0;
   void seen(List<double> x) {
@@ -139,6 +142,10 @@ void goldenV2Tests(GoldenV2Files files) {
       seen(z);
       return namer.pVt(z);
     },
+    wide: (t) {
+      seen(t);
+      return wideBaseline.run(t);
+    },
   );
   setUpAll(() async {
     gate = await QualityGate.fromAsset();
@@ -146,12 +153,14 @@ void goldenV2Tests(GoldenV2Files files) {
     shockable = await ShockableNet.fromAsset();
     rhythm = await RhythmNet.fromAsset();
     namer = await VfvtNamer.fromAsset();
+    wideBaseline = await WideBaseline.fromAsset();
   });
   tearDownAll(() {
     gate.close();
     beat.close();
     shockable.close();
     rhythm.close();
+    wideBaseline.close();
   });
 
   tearDownAll(() {
@@ -274,6 +283,10 @@ void goldenV2Tests(GoldenV2Files files) {
               if (r.noData != null) 'no_data': r.noData!.name,
               'mean': r.mean,
             },
+        ],
+        // 7-4: each measurement's, in order, with no tracker_template (7-7)
+        'patch_on': [
+          for (final p in [...sig.patchOns, sig.patchOn]) p.toJson(),
         ],
       };
 
@@ -500,8 +513,43 @@ void goldenV2Tests(GoldenV2Files files) {
         0,
         reason: 'model inputs with a value that is not a number',
       );
+      // 11. patch-on (7-4): each measurement's record the golden file's, in
+      //    every key but tracker_template (7-7), within munji-ai's check
+      final want = [
+        for (final r in (c['expected'] as Map)['patch_on'] as List)
+          withoutTracker(r as Map),
+      ];
+      final got = port[name]!['patch_on'] as List;
+      expect(
+        goldenClose(want, got, patchOnTolerance),
+        isTrue,
+        reason: 'patch_on: $got, expected $want',
+      );
     });
   }
+
+  test('patch_on: the records of every case (7-4)', () {
+    var records = 0, found = 0, wide = 0, pWave = 0;
+    for (final p in port.values) {
+      for (final r in (p['patch_on'] as List).cast<Map<String, Object?>>()) {
+        records++;
+        if (r['found'] == true) found++;
+        if (r['wide'] == true) wide++;
+        if (r['p_wave'] == true) pWave++;
+      }
+    }
+    // ignore: avoid_print
+    print(
+      'patch_on: $records records in ${port.length} cases, found $found, '
+      'wide $wide, p_wave $pWave',
+    );
+    if (only.isEmpty) {
+      expect(port.length, 26, reason: 'cases');
+      expect([records, found, wide, pWave], [31, 28, 3, 26]);
+      final f450 = (port['cinc/f450s']!['patch_on'] as List).single as Map;
+      expect(f450['stretch'], [10.0, 20.0]);
+    }
+  });
 }
 
 /// munji-ai's tests/test_ble_stream.py, check by check: the same names, the
@@ -849,6 +897,7 @@ void _leadOffCheck() {
     shockable: (_) => 0.0,
     rhythm: (_) => Float32List(3),
     pVt: (_) => 0.5,
+    wide: (_) => 0.0,
   );
   const p = PacketStream.periodS;
   const off = DeviceConfig.leadOffAny;

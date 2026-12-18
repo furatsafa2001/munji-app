@@ -9,9 +9,11 @@ import 'decision_layer.dart';
 import 'gate_frames.dart';
 import 'p_wave.dart';
 import 'packet_stream.dart';
+import 'patch_on.dart';
 import 'rate_engine.dart' show analyse;
 import 'rate_rules.dart' show BeatUpdate, RateReport;
 import 'stream_filter.dart';
+import 'wide_baseline.dart' show WideBaseline;
 
 /// The models the signal side runs, as functions, so that this class does
 /// not load them (no rootBundle here): the app passes the loaded models'
@@ -25,12 +27,15 @@ import 'stream_filter.dart';
 ///   OTHER).
 /// - pVt: the VF/VT namer on one window's float64 z
 ///   (GateFramer.normalize64) -> P(VT).
+/// - wide: the wide baseline on the patient's wide template at patch-on
+///   (WideBaseline.prep, float32 [201]) -> P(wide).
 typedef AiModels = ({
   double Function(Float32List frame) gate,
   Float32List Function(Float32List window) beat,
   double Function(Float32List window) shockable,
   Float32List Function(Float32List window) rhythm,
   double Function(Float64List z) pVt,
+  double Function(Float32List template) wide,
 });
 
 /// One 5 s gate block from [start]: P(usable), or null when the block has a
@@ -110,17 +115,23 @@ typedef RateRow = ({
 /// - Ticks every 625 samples of the filtered signal (each window ends on
 ///   this 2.5 s grid). The grid goes on over a gap and over a new
 ///   measurement: a new session starts from a new AiSignal.
-/// - Each tick, in order: the gate's new 5 s blocks, the beat window (20 s
-///   every 10 s), the rate engine's report (40 s, every tick), ShockableNet
-///   (5 s every 2.5 s), the rate row, RhythmNet (30 s every 15 s); the
-///   report comes before ShockableNet as the reference hands it on with
-///   it. A block or window with a sample missing runs no model and no rate
-///   engine: its row says why ([GapCause]: patch first, then bluetooth,
-///   then intended).
+/// - Each tick, in order: the gate's new 5 s blocks, the patch-on search,
+///   the beat window (20 s every 10 s), the rate engine's report (40 s,
+///   every tick), ShockableNet (5 s every 2.5 s), the rate row, RhythmNet
+///   (30 s every 15 s); the report comes before ShockableNet as the
+///   reference hands it on with it. A block or window with a sample
+///   missing runs no model and no rate engine: its row says why
+///   ([GapCause]: patch first, then bluetooth, then intended).
+/// - Patch-on (7-4, _patch_on): [patchOn], a [PatchOnSearch] at each tick
+///   on the filtered signal of the measurement so far, until it finds the
+///   patient's template. Then [pWave] and [tplWide] are set, and the record
+///   has the QRS size and the wide baseline's P(wide) ([AiModels] wide).
+///   After a gap in the same measurement a search not over starts again
+///   after it; a new measurement keeps the record in [patchOns], starts a
+///   new search and sets [pWave] and [tplWide] back to null, as _resume.
 /// - The rate engine (7-6c): [analyse] on each 40 s window with every
-///   sample, with [pWave]; its [rateRows]. [pWave] is the patient's P wave,
-///   which patch-on (7-4) sets when it learns it; null until then, and set
-///   back to null by a new measurement, as _resume.
+///   sample, with [pWave]; its [rateRows]. The rate row of the tick where
+///   patch-on found the P wave has it already.
 /// - The beat check (7-6c): one [BeatTrack] for the whole wear (a gap or a
 ///   new measurement does not restart it, as the reference): each beat
 ///   window adds its beats ([beatChecks]), every class; a window with a
@@ -138,7 +149,9 @@ typedef RateRow = ({
 /// - The timeline's mark_lead_off check: samples a tick has read already
 ///   cannot be marked (a StateError), as app_reference.py.
 ///
-/// Not here: patch-on, the comparator, the peak stream the comparator reads
+/// Not here: patch-on's calls to the decision layer (on_patch_template,
+/// set_baseline) and the SVT tracker's template, the comparator, the peak
+/// stream the comparator reads
 /// (_stream, _last_peak, _first_rate, _trim: it goes with the comparator,
 /// built from [rateRows]' reports), the SVT tracker and the decision layer
 /// (on_rate and on_beat_check come with the calls stage); the app's clock
@@ -195,6 +208,18 @@ class AiSignal implements TimelineListener {
   /// learns it, null until then; a new measurement sets it back to null.
   PWave? pWave;
 
+  /// The patch-on search of this measurement, and its record.
+  PatchOnSearch patchOn = PatchOnSearch();
+
+  /// The records of the measurements before this one, in order
+  /// (app_reference.py patch_ons).
+  final List<PatchOnSearch> patchOns = [];
+
+  /// The patient's wide template from patch-on (201 samples, R at 75; for
+  /// the comparator, 7-5), null until then; a new measurement sets it back
+  /// to null.
+  Float64List? tplWide;
+
   /// Made once with the AiSignal, never started again.
   final BeatTrack _track = BeatTrack();
 
@@ -242,7 +267,18 @@ class AiSignal implements TimelineListener {
   @override
   void samplesResumed(bool newMeasurement) {
     _filter = StreamFilter();
-    if (newMeasurement) pWave = null;
+    final start = timeline.samples; // the timeline adds the measurement after
+    if (newMeasurement) {
+      patchOns.add(patchOn);
+      patchOn = PatchOnSearch(
+        measurement: timeline.measurements.length,
+        from: start,
+      );
+      pWave = null;
+      tplWide = null;
+    } else {
+      patchOn.resumeAt(start);
+    }
   }
 
   @override
@@ -277,6 +313,7 @@ class AiSignal implements TimelineListener {
   void _tick(int e) {
     final flags = timeline.flags;
     _gateBlocks(e, flags);
+    _patchOn(e, flags);
     if (e >= beatSamples && (e - beatSamples) % beatStride == 0) {
       _beatWindow(e - beatSamples, e, flags);
     }
@@ -304,6 +341,19 @@ class AiSignal implements TimelineListener {
       _p5.add(p ?? double.nan);
       gateRows.add((start: s, p: p));
     }
+  }
+
+  /// _patch_on, up to the decision layer's calls.
+  void _patchOn(int e, Int8List flags) {
+    final found = patchOn.tick(
+      e,
+      filtered,
+      (s, end) => noData(flags, s, end) != null,
+      (w) => models.wide(_input64(w, 'the wide baseline')),
+    );
+    if (found == null) return;
+    tplWide = found.wide;
+    pWave = found.pWave;
   }
 
   void _beatWindow(int s, int e, Int8List flags) {
@@ -436,6 +486,13 @@ class AiSignal implements TimelineListener {
   /// The window normalised for a model, checked finite (G6).
   static Float32List _input(Float64List x, String model) {
     final z = GateFramer.normalize(x);
+    _finite(z, model);
+    return z;
+  }
+
+  /// The wide template prepared for the wide baseline, checked finite (G6).
+  static Float32List _input64(Float64List template, String model) {
+    final z = WideBaseline.prep(template);
     _finite(z, model);
     return z;
   }

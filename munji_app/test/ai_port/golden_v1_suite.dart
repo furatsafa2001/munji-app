@@ -7,10 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_litert/native.dart' show Interpreter;
 import 'package:flutter_test/flutter_test.dart' hide test;
 import 'package:munji_app/ai/ai_input.dart';
+import 'package:munji_app/ai/ai_signal.dart';
 import 'package:munji_app/ai/beat_segmenter.dart';
 import 'package:munji_app/ai/beat_windows.dart';
 import 'package:munji_app/ai/decision_layer.dart';
 import 'package:munji_app/ai/gate_frames.dart';
+import 'package:munji_app/ai/packet_stream.dart';
 import 'package:munji_app/ai/quality_gate.dart';
 import 'package:munji_app/ai/rhythm_net.dart';
 import 'package:munji_app/ai/shockable_net.dart';
@@ -22,6 +24,7 @@ import 'package:munji_app/services/device_config.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
 import 'golden_test_timeout.dart';
+import 'patch_on_check.dart';
 
 // The tests against munji-ai's golden file version 1, moved here from
 // app_golden_port_test.dart (what it runs is described there) so the
@@ -986,6 +989,70 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
       }
     });
   }
+
+  // 7-4: patch-on, which version 1 runs in AiSignal only: each case's
+  // packets to its timeline in order, one every PacketStream.periodS, with
+  // the app's models (app_golden.py answers: the reference on the packets'
+  // samples, no gap). Its record goes to port.json's patch_on and must be
+  // the golden file's in every key but tracker_template (7-7), within
+  // munji-ai's check.
+  final AiModels models = (
+    gate: (f) => gate.run(f),
+    beat: (w) => beat.run(w),
+    shockable: (w) => shockable.run(w),
+    rhythm: (w) => rhythm.run(w),
+    pVt: (z) => namer.pVt(z),
+    wide: (t) => wideBaseline.run(t),
+  );
+  final patchOnOf = <String, Map<String, Object?>>{};
+  for (final c in cases) {
+    final name = c['name'] as String;
+
+    test('patch_on through AiSignal (7-4): $name', () {
+      final bytes = base64.decode(c['packets_b64'] as String);
+      final sig = AiSignal(models);
+      var k = 0;
+      for (var at = 0; at < bytes.length; at += packetBytes) {
+        try {
+          sig.timeline.packet(
+              Uint8List.sublistView(
+                  bytes, at, math.min(at + packetBytes, bytes.length)),
+              k * PacketStream.periodS);
+          k++;
+        } on ArgumentError {
+          // a notification the parser refuses, as the case's test counts
+        }
+      }
+      sig.finish();
+      final expected = c['expected'] as Map;
+      expect(sig.timeline.gaps, isEmpty, reason: 'gaps');
+      expect(sig.timeline.samples, (expected['decoded'] as Map)['samples'],
+          reason: 'samples');
+      expect(sig.patchOns, isEmpty, reason: 'one measurement');
+      final got = sig.patchOn.toJson();
+      patchOnOf[name] = got;
+      (port[name] ??= <String, dynamic>{})['patch_on'] = got;
+      final want = withoutTracker(expected['patch_on'] as Map);
+      expect(goldenClose(want, got, patchOnTolerance), isTrue,
+          reason: 'patch_on: $got, expected $want');
+    });
+  }
+
+  test('patch_on: the records of every case (7-4)', () {
+    var found = 0, wide = 0, pWave = 0;
+    for (final r in patchOnOf.values) {
+      if (r['found'] == true) found++;
+      if (r['wide'] == true) wide++;
+      if (r['p_wave'] == true) pWave++;
+    }
+    // ignore: avoid_print
+    print('patch_on: ${patchOnOf.length} cases, found $found, wide $wide, '
+        'p_wave $pWave');
+    if (only.isEmpty) {
+      expect([patchOnOf.length, found, wide, pWave], [17, 15, 1, 14]);
+      expect(patchOnOf['cinc/b124s']!['wide'], isTrue);
+    }
+  });
 
   test("the gate's inputs are numpy's, bit for bit (MUNJI_NUMPY_BLOCKS)", () {
     final dir = numpyBlocks!;
