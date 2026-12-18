@@ -145,10 +145,11 @@ class _FakeClocks {
   );
 }
 
-/// The app's old counter, as RealMunjiDeviceService._onEcgPacket counts
-/// droppedPackets and connect() resets it (the service needs Bluetooth, so
-/// it cannot run here): a sequence that is not the last + 1 adds
-/// (sequence - (last + 1)) & 0xFFFF.
+/// The app's old counter, as RealMunjiDeviceService._onEcgPacket counted
+/// droppedPackets and connect() reset it until task 2w (the service needs
+/// Bluetooth, so it cannot run here): a sequence that is not the last + 1
+/// adds (sequence - (last + 1)) & 0xFFFF. RealMunjiDeviceService counts with
+/// LinkCounter now (lib/services/link_counter.dart).
 class _OldCounter {
   int? _last;
   int dropped = 0;
