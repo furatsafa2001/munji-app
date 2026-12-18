@@ -28,8 +28,9 @@ import 'golden_v2_feed.dart';
 ///
 /// Models: the app's gate and beat model (QualityGate.fromAsset,
 /// BeatSegmenter.fromAsset), as the rows' usable, mean and centres come
-/// from them; standInModels' ShockableNet, RhythmNet and namer, which no
-/// field checked here reads. Each case's events go to AiSignal through
+/// from them; standInModels' ShockableNet, RhythmNet, namer and wide (the
+/// wide baseline, which patch-on runs since 7-4), which no field checked
+/// here reads. Each case's events go to AiSignal through
 /// golden_v2_feed.dart's feedEvents, then finish().
 ///
 /// A. beatChecks against the case's on_beat_check calls (args[0]): t, beats,

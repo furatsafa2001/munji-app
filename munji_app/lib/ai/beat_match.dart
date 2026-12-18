@@ -6,14 +6,15 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'rate_rules.dart';
 
 // munji_ai/rules/beat_match.py: the beat window's sizes, the best
-// correlation of a beat with a template over the shifts, and "alike".
-// munji-ai's code is the reference: where this file and it differ, this file
-// is wrong.
+// correlation of a beat with a template over the shifts, and "alike" (7-6a,
+// for the rate engine's P-wave check: p_wave.dart); the patient's template
+// at patch-on (7-4: Template, first_template, calibrations,
+// stretch_template, dominant_template, beat_windows); match and unlike
+// (7-7a, for the SVT tracker: fast_narrow.dart). munji-ai's code is the
+// reference: where this file and it differ, this file is wrong.
 //
-// Only what the rate engine's P-wave check needs (7-6a: p_wave.dart). Not
-// here yet: the template itself (Template, first_template, calibrations,
-// stretch_template, dominant_template), beat_windows, match, unlike,
-// match_either, TemplateUpdater and TemplateGuard (7-6b and 7-7).
+// Not here: match_either, TemplateUpdater and TemplateGuard. Their switches
+// are off in munji-ai (config.TEMPLATE_UPDATE, qrs_detect.TEMPLATE_GUARD).
 
 /// beat_match.PRE_SEC: the beat window, before R.
 const double preSec = 0.10;
@@ -27,6 +28,10 @@ const double lagSec = 0.04;
 /// beat_match.ALIKE_C: alike keeps the template's shape, a correlation of
 /// this or more (a measurement constant, experiments/template_wct.py).
 const double alikeC = 0.90;
+
+/// beat_match.UNLIKE_C: unlike has lost the template's shape, a correlation
+/// under this.
+const double unlikeC = 0.60;
 
 /// beat_match.SIZE_FACTOR: a size outside half to twice the template's is
 /// not the same beat.
@@ -101,8 +106,9 @@ Float64List _z(List<double> a, int start, int n) {
 // ------------------------------------------------- the patch-on template (7-4)
 // beat_match.py's beat_windows, stretch_template, dominant_template,
 // calibrations, Template and first_template, for patch-on
-// (lib/ai/patch_on.dart) and the P wave (p_wave.dart learn). Not here:
-// match, unlike, match_either, TemplateUpdater and TemplateGuard (7-7).
+// (lib/ai/patch_on.dart) and the P wave (p_wave.dart learn). match and
+// unlike are below (7-7a); match_either, TemplateUpdater and TemplateGuard
+// are not here (the header says why).
 
 /// beat_match.CAL_SEC: the calibration stretch, in seconds.
 const double calSec = 10.0;
@@ -332,6 +338,56 @@ Template? firstTemplate(
     }
   }
   return null;
+}
+
+// ------------------------------------------------- match and unlike (7-7a)
+// beat_match.py's match and unlike, for the SVT tracker (fast_narrow.dart).
+
+/// beat_match.match: (shape, size) of every row of [ext] (as [beatWindows]
+/// gives them) against [tpl]: the best correlation over the shifts
+/// ([bestCorrEach]), and the peak to peak of the beat at that shift over
+/// the template's, the latter at least 1e-9 (Python's max). NaN for every
+/// beat when there is no template. A template at another fs throws, as
+/// Python does.
+({Float64List shape, Float64List size}) match(
+  List<List<double>> ext,
+  Template? tpl,
+  int fs,
+) {
+  final n = ext.length;
+  if (tpl == null || n == 0) {
+    return (
+      shape: Float64List(n)..fillRange(0, n, double.nan),
+      size: Float64List(n)..fillRange(0, n, double.nan),
+    );
+  }
+  if (tpl.fs != fs) {
+    throw ArgumentError('template at ${tpl.fs} Hz, beats at $fs Hz');
+  }
+  final len = sizes(fs).len;
+  final c = bestCorrEach(ext, tpl.waveform);
+  final by = pyMax(_ptp(tpl.waveform, 0, tpl.waveform.length), 1e-9);
+  final size = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    size[i] = _ptp(ext[i], c.k[i], len) / by;
+  }
+  return (shape: c.r, size: size);
+}
+
+/// beat_match.unlike for one beat: has lost the template's shape (under
+/// [c]) or size (outside half to twice). NaN (no template): never unlike.
+bool unlike(double shape, double size, [double c = unlikeC]) =>
+    shape < c || size < 1.0 / sizeFactor || size > sizeFactor;
+
+/// numpy's ptp of a[start:start + n]: the largest less the smallest; a NaN
+/// gives NaN.
+double _ptp(List<double> a, int start, int n) {
+  var hi = a[start], lo = a[start];
+  for (var i = start + 1; i < start + n; i++) {
+    hi = math.max(hi, a[i]);
+    lo = math.min(lo, a[i]);
+  }
+  return hi - lo;
 }
 
 /// numpy's median over axis 0 of each row's [len] samples from its shift:
