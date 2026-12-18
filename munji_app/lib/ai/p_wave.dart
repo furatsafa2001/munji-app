@@ -9,8 +9,8 @@ import 'rate_rules.dart';
 // each candidate (is_p; qrs_detect.P_WAVE_CHECK, on). munji-ai's code is the
 // reference: where this file and it differ, this file is wrong.
 //
-// Not here: learning the P wave at patch-on (learn, from_signal), which
-// comes with the patch-on template, later.
+// Also here (7-4): learning the P wave at patch-on (learn, from_signal),
+// with the patch-on template (lib/ai/patch_on.dart).
 
 /// p_wave.P_HALF_SEC: the P template is 120 ms in all, as a normal P wave
 /// lasts under 120 ms (Chen et al., Circ Arrhythm Electrophysiol 2022).
