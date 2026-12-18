@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/ai/decision_layer.dart';
+import 'package:munji_app/ai/fast_narrow.dart';
 import 'package:munji_app/ai/packet_stream.dart' show GapCause;
 import 'package:munji_app/ai/rate_rules.dart';
 
@@ -25,10 +26,11 @@ import 'package:munji_app/ai/rate_rules.dart';
 /// MUNJI_DL_OUT     where port_dl.json goes (default:
 ///                  build/ai_port/port_dl.json)
 ///
-/// Parts 8-1, 8-2 and 8-3: on_shockable, on_rhythm, on_rate, on_beat_check,
-/// flush, on_beats and on_template_beats. Every other call gives [] here, so
-/// the checker gives DIFFERS at the first one of them that returned an alert
-/// in munji-ai. The calls ported must give back munji-ai's rows: [t, kind,
+/// Parts 8-1 to 8-4: on_shockable, on_rhythm, on_rate, on_beat_check, flush,
+/// on_beats, on_template_beats, on_fast_narrow, on_patch_template and
+/// set_baseline, every call the golden file holds (before 8-4, a call not
+/// ported gave [] here, so the checker gave DIFFERS at the first of them that
+/// returned an alert in munji-ai). The calls must give back munji-ai's rows: [t, kind,
 /// severity, source, at, caregiver, advice, audience, cause] (at: null for
 /// the decision layer's own; not compared, as the checker's _rows_no_at), t
 /// within 1e-6 s and every other field exactly. At the end of each case, the
@@ -98,6 +100,74 @@ import 'package:munji_app/ai/rate_rules.dart';
 ///   short: B 24 of 26, C 4 of 6. Beats not deduped: B 0 of 26, C 2 of 6.
 ///   The template's rate line at 160 bpm: 1 call differs (synthetic/wct's
 ///   WCT), C 5 of 6.
+///
+/// Part 8-4 checks (printed as "8-4 A." to "8-4 D."; 8-3's B and C above
+/// stay as they are):
+/// A. Every call, as above; 8-3's A numbers are replaced by these.
+/// B. report() at the end of each case equals the case's stored report,
+///    every field and in its order, exactly (an int and a double of the same
+///    value are equal); jsonEncode takes it.
+/// C. After every call, takeRecordingRequests(): together, in order, they
+///    are the report's recording_requests, each once. Every alert of a
+///    RECORD_ON kind has save_ecg {start: t - 30.0, end: t + 30.0}.
+/// D. Seven probes of paths the golden file never takes, each on a new
+///    DecisionLayer with the default config. ev(kind, t): the info {bpm:
+///    160.0, share: 1.0, vt_run: 0, regular_ms: 2.0, lorenz: -0.97,
+///    organized: false, start_drop: 0.26, onset_drop: 0.53, rate_before:
+///    75.0}, with any change given; calls usable, leads on, unless given.
+///    Each alert as [t, kind, severity, source, detail, evidence], the whole
+///    evidence, exactly; then the outcomes in fastNarrowLog, the report's
+///    fast_narrow and recording_requests (an info there is the event's, null
+///    for NaN); then vtActive, baselineWide, patchQrsMv and small_signal.
+///
+/// Expected, 8-4 (18 December 2026, munji_ai 0a368cb, written before the
+/// first run; the task file's, from munji-ai's decision layer on Linux):
+///   A. All 8,526 calls ported (on_fast_narrow 3, on_patch_template 28,
+///      set_baseline 28 among them), with 25 alerts; 0 differ.
+///      --check-decision 26 of 26 the same.
+///   B. 26 of 26 the same. 26 recording requests in all: VF/VT 3, asystole
+///      2, profound_bradycardia 3, WCT 1, fast_narrow 1, and 16 examples.
+///      fast_narrow: 1 alert sent (synthetic/svt), 2 entries (synthetic/svt,
+///      synthetic/svt_jitter, whose rate_before is null), none held, no WCT
+///      by baseline. baseline_wide: true in 3 cases, false in 20, null in 3.
+///      small_signal true in 2: synthetic/small (0.3605038174715412) and
+///      cinc/f450s (0.2585393708466782). gap_search_withheld and vfvt_held
+///      empty in all.
+///   C. 26 of 26 cases. 10 alerts of a RECORD_ON kind, each with its
+///      save_ecg.
+///   D. 7 of 7 probes, every value of the task file's table, exactly: R1
+///      held: signal, R2 held: WCT open, R3 held: shock window, R4 wide
+///      baseline, R5 rate alert open, R6 template passed over, R7 small
+///      templates (each written out in its test below).
+///   E. No regression. flutter test test/ai_port on main (d19e1aa) before
+///      this change: 140 passed, 1 skipped. After: the same, plus the new
+///      tests; flutter analyze: no new issue (main has 1, valid_regexps in
+///      lib/services/input_rules.dart).
+///
+/// Result, 8-4 (18 December 2026, munji-app d19e1aa plus this change,
+/// munji_ai 0a368cb; the first run, nothing changed after it):
+///   A. 8,526 calls ported (on_fast_narrow 3, on_patch_template 28,
+///      set_baseline 28 among them), 25 alerts (VF/VT 3, AF/AFL 3, pause 3,
+///      asystole 2, sustained_bradycardia 2, profound_bradycardia 3,
+///      fast_narrow 1, check_patch 5, WCT 1, small_signal 2); 0 differ.
+///      --check-decision: 26 of 26 same. As expected.
+///   B. 26 of 26 the same. 26 recording requests: VF/VT 3, asystole 2,
+///      profound_bradycardia 3, WCT 1, fast_narrow 1, examples 16.
+///      fast_narrow: 1 alert (synthetic/svt at 170.0), 2 entries
+///      (synthetic/svt at 170.0, synthetic/svt_jitter at 177.5), none held,
+///      no WCT by baseline. baseline_wide true 3, false 20, null 3.
+///      small_signal true in synthetic/small (0.3605038174715412) and
+///      cinc/f450s (0.2585393708466782). gap_search_withheld and vfvt_held
+///      empty in all. As expected.
+///   C. 26 of 26 cases; 10 alerts of a RECORD_ON kind, 10 with their
+///      save_ecg. As expected.
+///   D. 7 of 7 probes the same. As expected.
+///   E. flutter test test/ai_port: 149 passed, 1 skipped (140 and 1 before,
+///      plus this file's 9 new tests); 8-3's B and C still 26 of 26 and 6
+///      of 6; flutter analyze: the same 1 issue as main. As expected.
+///   Planted changes, each undone after: _tachyTold always false: D 6 of 7
+///   (R5). analysis_hours as count * 2.5 / 3600.0: B 25 of 26. No
+///   recording request for an example: B 16 of 26, C 16 of 26.
 void main() {
   final env = Platform.environment;
   final goldenFile = File(
@@ -133,6 +203,13 @@ void main() {
   var bookSame = 0, analysedWindows = 0;
   final book = <String, int>{};
   final examples = <String, int>{};
+  // 8-4: report() (B) and the recording requests (C) over every case
+  var reportSame = 0, requestsSame = 0, recordOnAlerts = 0, saveEcgSame = 0;
+  final requestReasons = <String, int>{};
+  final fastNarrow = <String, Object>{};
+  final baseline = <String, int>{};
+  final small = <String, Object?>{};
+  var withheldOrHeld = 0;
 
   tearDownAll(() {
     outFile.parent.createSync(recursive: true);
@@ -146,6 +223,7 @@ void main() {
 
     test(name, () {
       final dl = DecisionLayer();
+      final taken = <RecordingRequest>[];
       final rows = <List<List<Object?>>>[];
       port[name] = rows;
       final bad = <String>[];
@@ -163,8 +241,22 @@ void main() {
           'flush' => _flush(dl, args, kw),
           'on_beats' => _onBeats(dl, args, kw),
           'on_template_beats' => _onTemplateBeats(dl, args, kw),
+          'on_fast_narrow' => _onFastNarrow(dl, args, kw),
+          'on_patch_template' => _onPatchTemplate(dl, args, kw),
+          'set_baseline' => _setBaseline(dl, args, kw),
           _ => null,
         };
+        taken.addAll(dl.takeRecordingRequests());
+        for (final a in got ?? const <Alert>[]) {
+          if (!recordOn.contains(a.kind)) continue;
+          recordOnAlerts++;
+          if (_deepSame(a.evidence['save_ecg'], {
+            'start': a.t - 30.0,
+            'end': a.t + 30.0,
+          })) {
+            saveEcgSame++;
+          }
+        }
         final r = got == null ? <List<Object?>>[] : _alertRows(got);
         rows.add(r);
         if (got == null) continue;
@@ -183,6 +275,43 @@ void main() {
         beatCheck[e.key] = (beatCheck[e.key] ?? 0) + e.value;
       }
       final report = c['report'] as Map<String, dynamic>;
+      // 8-4 B: report(), every field, in its order; jsonEncode takes it
+      final mine = dl.report();
+      final encodes = _encodes(mine);
+      final reportDiff = [
+        if (!_deepSame(mine.keys.toList(), report.keys.toList()))
+          'keys: ${mine.keys.toList()}',
+        for (final k in report.keys)
+          if (!_deepSame(mine[k], report[k]))
+            '$k: port ${mine[k]}, golden ${report[k]}',
+        if (!encodes) 'jsonEncode refuses it',
+      ];
+      if (reportDiff.isEmpty) reportSame++;
+      // 8-4 C: the requests taken after each call, together, in order
+      final takenRows = [
+        for (final r in taken) [r.t, r.start, r.end, r.reason, r.shadowName],
+      ];
+      final requestsOk = _deepSame(takenRows, report['recording_requests']);
+      if (requestsOk) requestsSame++;
+      for (final r in takenRows) {
+        final reason = r[3] as String;
+        final key = reason.startsWith('example:') ? 'examples' : reason;
+        requestReasons[key] = (requestReasons[key] ?? 0) + 1;
+      }
+      final fn = report['fast_narrow'] as Map<String, dynamic>;
+      for (final k in ['alerts', 'wct_wide_baseline', 'entries']) {
+        for (final e in (fn[k] as List).cast<List>()) {
+          fastNarrow[k] = [...(fastNarrow[k] as List? ?? []), '$name ${e[0]}'];
+        }
+      }
+      fastNarrow['held'] =
+          (fastNarrow['held'] as int? ?? 0) + (fn['held'] as int);
+      baseline['${report['baseline_wide']}'] =
+          (baseline['${report['baseline_wide']}'] ?? 0) + 1;
+      if (report['small_signal'] == true) small[name] = report['patch_qrs_mv'];
+      withheldOrHeld +=
+          (report['gap_search_withheld'] as List).length +
+          (report['vfvt_held'] as List).length;
       final bookDiff = _bookkeeping(dl, report);
       if (bookDiff.isEmpty) bookSame++;
       void add(String k, int n) => book[k] = (book[k] ?? 0) + n;
@@ -236,6 +365,18 @@ void main() {
         isEmpty,
         reason: 'the beat bookkeeping (B); the first: ${bookDiff.take(3)}',
       );
+      expect(
+        reportDiff,
+        isEmpty,
+        reason: 'report() (8-4 B); the first: ${reportDiff.take(3)}',
+      );
+      expect(
+        requestsOk,
+        isTrue,
+        reason:
+            'recording requests (8-4 C): taken $takenRows, report '
+            '${report['recording_requests']}',
+      );
     });
   }
 
@@ -243,10 +384,12 @@ void main() {
     var calls = 0;
     final want = <String, int>{};
     final wantBeatCheck = <String, int>{};
+    final byMethod = <String, int>{};
     for (final c in cases) {
       for (final call in (c['calls'] as List).cast<List>()) {
         if (!_ported.contains(call[0])) continue;
         calls++;
+        byMethod[call[0] as String] = (byMethod[call[0]] ?? 0) + 1;
         for (final row in (call[3] as List).cast<List>()) {
           final k = row[1] as String;
           want[k] = (want[k] ?? 0) + 1;
@@ -271,8 +414,61 @@ void main() {
     expect(kinds, want, reason: 'alerts by kind');
     expect(differing, 0, reason: 'calls that differ');
     expect(beatCheck, wantBeatCheck, reason: 'beat check over the cases');
-    expect(ported, 8467, reason: 'calls ported (A)');
-    expect(alerts, 22, reason: 'alerts among them (A)');
+    // ignore: avoid_print
+    print(
+      '8-4 A. $ported calls ported (the golden file: $calls; by method '
+      '$byMethod), $alerts alerts, $differing differ',
+    );
+    expect(ported, 8526, reason: 'calls ported (8-4 A)');
+    expect(
+      [
+        byMethod['on_fast_narrow'],
+        byMethod['on_patch_template'],
+        byMethod['set_baseline'],
+      ],
+      [3, 28, 28],
+      reason: 'on_fast_narrow, on_patch_template, set_baseline',
+    );
+    expect(alerts, 25, reason: 'alerts among them (8-4 A)');
+  });
+
+  test('8-4 B and C. report() and the recording requests', () {
+    // ignore: avoid_print
+    print(
+      '8-4 B. report(): $reportSame of ${cases.length} cases the same; '
+      'requests by reason $requestReasons; fast_narrow $fastNarrow; '
+      'baseline_wide $baseline; small_signal $small; gap_search_withheld and '
+      'vfvt_held entries $withheldOrHeld',
+    );
+    // ignore: avoid_print
+    print(
+      '8-4 C. recording requests: $requestsSame of ${cases.length} cases the '
+      'same; $recordOnAlerts alerts of a RECORD_ON kind, $saveEcgSame with '
+      'its save_ecg',
+    );
+    expect(reportSame, 26);
+    expect(requestReasons, {
+      'VF/VT': 3,
+      'asystole': 2,
+      'profound_bradycardia': 3,
+      'WCT': 1,
+      'fast_narrow': 1,
+      'examples': 16,
+    });
+    expect(fastNarrow, {
+      'alerts': ['synthetic/svt 170.0'],
+      'entries': ['synthetic/svt 170.0', 'synthetic/svt_jitter 177.5'],
+      'held': 0,
+    });
+    expect(baseline, {'true': 3, 'false': 20, 'null': 3});
+    expect(small, {
+      'synthetic/small': 0.3605038174715412,
+      'cinc/f450s': 0.2585393708466782,
+    });
+    expect(withheldOrHeld, 0);
+    expect(requestsSame, 26);
+    expect(recordOnAlerts, 10);
+    expect(saveEcgSame, 10);
   });
 
   test('B. the beat bookkeeping over the cases', () {
@@ -301,6 +497,17 @@ void main() {
   });
 
   _probes();
+  _probes84();
+}
+
+/// jsonEncode takes [v] (no NaN or infinity in it).
+bool _encodes(Object? v) {
+  try {
+    jsonEncode(v);
+    return true;
+  } on JsonUnsupportedObjectError {
+    return false;
+  }
 }
 
 // ------------------------------------------------------------------ B
@@ -705,6 +912,9 @@ const _ported = {
   'flush',
   'on_beats',
   'on_template_beats',
+  'on_fast_narrow',
+  'on_patch_template',
+  'set_baseline',
 };
 
 /// export/app_golden_v2.py _de, for on_shockable: [t, p_shockable, rate] and
@@ -831,6 +1041,52 @@ List<Alert> _onTemplateBeats(
   );
 }
 
+/// export/app_golden_v2.py _de, for on_fast_narrow: [[[kind, t, info]]] and
+/// usable, lead_off; a null in info is NaN, as the decoder makes it.
+List<Alert> _onFastNarrow(
+  DecisionLayer dl,
+  List args,
+  Map<String, Object?> kw,
+) {
+  _onlyKnown(kw, const {'usable', 'lead_off'});
+  expect(args.length, 1, reason: 'on_fast_narrow args');
+  return dl.onFastNarrow(
+    [
+      for (final e in (args[0] as List).cast<List>())
+        FastNarrowEvent(e[0] as String, _num(e[1]), {
+          for (final MapEntry(:key, :value)
+              in (e[2] as Map).cast<String, Object?>().entries)
+            key: value ?? double.nan,
+        }),
+    ],
+    usable: kw['usable'] as bool? ?? true,
+    leadOff: kw['lead_off'] as bool?,
+  );
+}
+
+/// export/app_golden_v2.py _de, for on_patch_template: [t, qrs_mv], qrs_mv
+/// null or a number.
+List<Alert> _onPatchTemplate(
+  DecisionLayer dl,
+  List args,
+  Map<String, Object?> kw,
+) {
+  _onlyKnown(kw, const {});
+  expect(args.length, 2, reason: 'on_patch_template args');
+  return dl.onPatchTemplate(_num(args[0]), (args[1] as num?)?.toDouble());
+}
+
+/// set_baseline: [wide, p_wide]; it returns nothing (no alert).
+List<Alert> _setBaseline(DecisionLayer dl, List args, Map<String, Object?> kw) {
+  _onlyKnown(kw, const {});
+  expect(args.length, inInclusiveRange(1, 2), reason: 'set_baseline args');
+  dl.setBaseline(
+    args[0] as bool,
+    args.length > 1 ? (args[1] as num?)?.toDouble() : null,
+  );
+  return [];
+}
+
 /// flush: no arguments.
 List<Alert> _flush(DecisionLayer dl, List args, Map<String, Object?> kw) {
   _onlyKnown(kw, const {});
@@ -878,4 +1134,440 @@ bool _sameRows(List<List<Object?>> got, List want) {
     }
   }
   return true;
+}
+
+// ------------------------------------------------------------------ 8-4 D
+
+/// ev(kind, t): the probes' event, its info changed by [change].
+FastNarrowEvent _ev(
+  String kind,
+  double t, [
+  Map<String, Object?> change = const {},
+]) => FastNarrowEvent(kind, t, {
+  'bpm': 160.0,
+  'share': 1.0,
+  'vt_run': 0,
+  'regular_ms': 2.0,
+  'lorenz': -0.97,
+  'organized': false,
+  'start_drop': 0.26,
+  'onset_drop': 0.53,
+  'rate_before': 75.0,
+  ...change,
+});
+
+/// An event's info as the report holds it: null for NaN.
+Map<String, Object?> _plainInfo(FastNarrowEvent e) => {
+  for (final MapEntry(:key, :value) in e.info.entries)
+    key: value is double && !value.isFinite ? null : value,
+};
+
+/// Each alert as [t, kind, severity, source, detail, evidence].
+List<List<Object?>> _full(List<Alert> alerts) => [
+  for (final a in alerts)
+    [a.t, a.kind, a.severity, a.source, a.detail, a.evidence],
+];
+
+const _fnDetail =
+    'fast regular heartbeat with the usual beat shape (possible SVT); a '
+    'doctor should confirm on an ECG';
+const _wctBaselineDetail =
+    'wide-complex tachycardia, possible VT: a sudden fast regular rhythm in '
+    'a patient whose own beat is wide (bundle branch block or paced)';
+const _smallDetail =
+    'the heartbeat signal is small; move the patch to its place and press '
+    'it on firmly';
+const _persistentDetail =
+    'the heartbeat signal stays small; heart-rate alerts are less reliable '
+    'for this patient';
+
+/// The report's fast_narrow with nothing in it but [held] and what is given.
+Map<String, Object?> _fn({
+  List<Object?> alerts = const [],
+  List<Object?> wct = const [],
+  List<Object?> entries = const [],
+  int held = 0,
+}) => {
+  'alerts': alerts,
+  'wct_wide_baseline': wct,
+  'entries': entries,
+  'held': held,
+};
+
+void _probes84() {
+  var same = 0;
+  void probe(String name, Map<String, (Object?, Object?)> Function() run) {
+    test('8-4 D. $name', () {
+      final fields = run();
+      final diff = [
+        for (final MapEntry(:key, value: (port, want)) in fields.entries)
+          if (!_deepSame(port, want)) '$key: port $port, expected $want',
+      ];
+      final verdict = diff.isEmpty ? 'the same' : 'differs: ${diff.join('; ')}';
+      // ignore: avoid_print
+      print('8-4 D. $name: $verdict');
+      if (diff.isEmpty) same++;
+      expect(diff, isEmpty);
+    });
+  }
+
+  List<String> outcomes(DecisionLayer dl) => [
+    for (final e in dl.fastNarrowLog) e.outcome,
+  ];
+
+  probe('R1 held: signal', () {
+    final dl = DecisionLayer();
+    final alerts = [
+      ...dl.onFastNarrow([_ev('alert', 100.0)], usable: false, leadOff: false),
+      ...dl.onFastNarrow([_ev('alert', 102.5)], usable: true, leadOff: true),
+    ];
+    final r = dl.report();
+    return {
+      'alerts': (_full(alerts), <Object?>[]),
+      'outcomes': (outcomes(dl), ['held: signal', 'held: signal']),
+      'fast_narrow': (r['fast_narrow'], _fn(held: 2)),
+      'recording_requests': (r['recording_requests'], <Object?>[]),
+    };
+  });
+
+  probe('R2 held: WCT open', () {
+    final dl = DecisionLayer();
+    final beats = _seq([
+      (75, 0.8, const ['N']),
+      (100, 0.4, const ['PVC']),
+    ]);
+    final alerts = [
+      for (var j = 2; j <= 10; j++)
+        ...dl.onBeats(10.0 * j, _inWindow(beats, 10.0 * j)),
+      ...dl.onFastNarrow([_ev('alert', 100.0)], usable: true, leadOff: false),
+    ];
+    final r = dl.report();
+    return {
+      'alerts': (
+        _full(alerts),
+        [
+          [
+            89.60000000000026,
+            'WCT',
+            'critical',
+            'beats',
+            'wide-complex tachycardia, possible VT: ventricular beats held '
+                'for 30 s',
+            {
+              'pvc_fraction': 0.9866666666666667,
+              'bpm': 149.99999999999824,
+              'save_ecg': {
+                'start': 59.600000000000264,
+                'end': 119.60000000000026,
+              },
+              'caregiver': 'now',
+              'advice': 'symptoms',
+            },
+          ],
+        ],
+      ),
+      'outcomes': (outcomes(dl), ['held: ventricular']),
+      'fast_narrow': (r['fast_narrow'], _fn(held: 1)),
+      'recording_requests': (
+        r['recording_requests'],
+        [
+          [
+            89.60000000000026,
+            59.600000000000264,
+            119.60000000000026,
+            'WCT',
+            null,
+          ],
+        ],
+      ),
+      'vtActive': (dl.vtActive, true),
+    };
+  });
+
+  probe('R3 held: shock window', () {
+    final dl = DecisionLayer();
+    final alerts = [
+      ...dl.onShockable(100.0, 0.9, leadOff: false),
+      ...dl.onFastNarrow([_ev('alert', 100.0)], usable: true, leadOff: false),
+    ];
+    final r = dl.report();
+    return {
+      'alerts': (_full(alerts), <Object?>[]),
+      'outcomes': (outcomes(dl), ['held: ventricular']),
+      'fast_narrow': (r['fast_narrow'], _fn(held: 1)),
+      'recording_requests': (r['recording_requests'], <Object?>[]),
+      'vtActive': (dl.vtActive, false),
+    };
+  });
+
+  probe('R4 wide baseline', () {
+    final dl = DecisionLayer();
+    dl.setBaseline(true, 0.93);
+    final first = _ev('alert', 100.0, {'rate_before': double.nan});
+    final report = _ev('report', 105.0), last = _ev('alert', 107.5);
+    final alerts = [
+      ...dl.onFastNarrow([first], usable: true, leadOff: false),
+      ...dl.onFastNarrow([report], usable: true, leadOff: false),
+      ...dl.onFastNarrow([last], usable: true, leadOff: false),
+    ];
+    final r = dl.report();
+    return {
+      'alerts': (
+        _full(alerts),
+        [
+          [
+            100.0,
+            'WCT',
+            'critical',
+            'fast_narrow+baseline',
+            _wctBaselineDetail,
+            {
+              'bpm': 160.0,
+              'onset_drop': 0.53,
+              'rate_before': null,
+              'regular_ms': 2.0,
+              'lorenz': -0.97,
+              'share': 1.0,
+              'baseline': 'wide',
+              'p_wide': 0.93,
+              'save_ecg': {'start': 70.0, 'end': 130.0},
+              'caregiver': 'now',
+              'advice': 'symptoms',
+            },
+          ],
+        ],
+      ),
+      'outcomes': (
+        outcomes(dl),
+        ['sent: WCT (wide baseline)', 'entered', 'entered: WCT open'],
+      ),
+      'fast_narrow': (
+        r['fast_narrow'],
+        _fn(
+          wct: [
+            [100.0, _plainInfo(first)],
+          ],
+          entries: [
+            [105.0, _plainInfo(report)],
+            [107.5, _plainInfo(last)],
+          ],
+        ),
+      ),
+      'recording_requests': (
+        r['recording_requests'],
+        [
+          [100.0, 70.0, 130.0, 'WCT', null],
+        ],
+      ),
+      'baselineWide': (dl.baselineWide, true),
+      'vtActive': (dl.vtActive, true),
+    };
+  });
+
+  probe('R5 rate alert open', () {
+    final dl = DecisionLayer();
+    final beats = [for (var b = 0; b < 50000; b += 79) b];
+    final alerts = <Alert>[];
+    var lastFinal = 0;
+    for (var e = 625; e <= 50000; e += 625) {
+      if (e >= 5000 && (e - 5000) % 2500 == 0) {
+        final s = e - 5000, fin = s + 2500;
+        alerts.addAll(
+          dl.onBeatCheck(
+            BeatUpdate(
+              e / 250,
+              [
+                for (final b in beats)
+                  if (b >= lastFinal && b < fin) b,
+              ],
+              [(s, e)],
+              fin,
+            ),
+          ),
+        );
+        lastFinal = fin;
+      }
+      if (e >= 10000) {
+        alerts.addAll(
+          dl.onRate(
+            e / 250,
+            reportFromBeats(beats, e - 10000, e),
+            usable: true,
+            leadOff: false,
+            complete: true,
+          ),
+        );
+      }
+    }
+    final taken = <List<Object?>>[];
+    List<Object?> take() => [
+      for (final q in dl.takeRecordingRequests())
+        [q.t, q.start, q.end, q.reason, q.shadowName],
+    ];
+    taken.add(take());
+    final event = _ev('alert', 200.0);
+    alerts.addAll(dl.onFastNarrow([event], usable: true, leadOff: false));
+    taken.add(take());
+    taken.add(take());
+    final r = dl.report();
+    return {
+      'alerts': (
+        _full(alerts),
+        [
+          [
+            40.0,
+            'sustained_tachycardia',
+            'warning',
+            'rate',
+            'heart rate 190, held 30 s',
+            {
+              'value': 189.87341772151902,
+              'notify': 'urgent',
+              'delay_s': 10.0,
+              'caregiver': 'ask_patient_first',
+              'advice': 'symptoms',
+            },
+          ],
+        ],
+      ),
+      'outcomes': (outcomes(dl), ['entered: rate alert open']),
+      'fast_narrow': (
+        r['fast_narrow'],
+        _fn(
+          entries: [
+            [200.0, _plainInfo(event)],
+          ],
+        ),
+      ),
+      'taken': (
+        taken,
+        [
+          <Object?>[],
+          [
+            [200.0, 170.0, 230.0, 'fast_narrow', null],
+          ],
+          <Object?>[],
+        ],
+      ),
+      'recording_requests': (
+        r['recording_requests'],
+        [
+          [200.0, 170.0, 230.0, 'fast_narrow', null],
+        ],
+      ),
+      'vtActive': (dl.vtActive, false),
+    };
+  });
+
+  probe('R6 template passed over', () {
+    final dl = DecisionLayer();
+    final event = _ev('alert', 100.0, {'rate_before': double.nan});
+    final alerts = dl.onFastNarrow([
+      _ev('template', 90.0),
+      event,
+    ], usable: true);
+    final r = dl.report();
+    return {
+      'alerts': (
+        _full(alerts),
+        [
+          [
+            100.0,
+            'fast_narrow',
+            'warning',
+            'fast_narrow',
+            _fnDetail,
+            {
+              'bpm': 160.0,
+              'onset_drop': 0.53,
+              'rate_before': null,
+              'regular_ms': 2.0,
+              'lorenz': -0.97,
+              'share': 1.0,
+              'save_ecg': {'start': 70.0, 'end': 130.0},
+              'caregiver': 'ask_patient_first',
+              'advice': 'symptoms',
+            },
+          ],
+        ],
+      ),
+      'outcomes': (outcomes(dl), ['sent']),
+      'fast_narrow': (
+        r['fast_narrow'],
+        _fn(
+          alerts: [
+            [100.0, _plainInfo(event)],
+          ],
+        ),
+      ),
+      'recording_requests': (
+        r['recording_requests'],
+        [
+          [100.0, 70.0, 130.0, 'fast_narrow', null],
+        ],
+      ),
+    };
+  });
+
+  probe('R7 small templates', () {
+    final dl = DecisionLayer();
+    final alerts = [
+      for (final (t, q) in const [
+        (40.0, 0.29951),
+        (140.0, 0.3504),
+        (190.0, 0.31234),
+        (240.0, 0.8),
+        (340.0, 0.2),
+        (400.0, null),
+        (410.0, double.nan),
+      ])
+        ...dl.onPatchTemplate(t, q),
+    ];
+    final r = dl.report();
+    return {
+      'alerts': (
+        _full(alerts),
+        [
+          [
+            40.0,
+            'small_signal',
+            'info',
+            'device',
+            _smallDetail,
+            {'qrs_mv': 0.3, 'limit_mv': 0.5, 'try': 1, 'audience': 'patient'},
+          ],
+          [
+            140.0,
+            'small_signal_persistent',
+            'info',
+            'device',
+            _persistentDetail,
+            {
+              'qrs_mv': 0.35,
+              'limit_mv': 0.5,
+              'try': 2,
+              'audience': 'caregiver',
+            },
+          ],
+          [
+            340.0,
+            'small_signal',
+            'info',
+            'device',
+            _smallDetail,
+            {'qrs_mv': 0.2, 'limit_mv': 0.5, 'try': 1, 'audience': 'patient'},
+          ],
+        ],
+      ),
+      'patchQrsMv': (dl.patchQrsMv, 0.2),
+      'small_signal': (r['small_signal'], true),
+      'recording_requests': (r['recording_requests'], <Object?>[]),
+    };
+  });
+
+  test('8-4 D. probes', () {
+    // ignore: avoid_print
+    print('8-4 D. probes: $same of 7 the same');
+    expect(same, 7);
+  });
 }
