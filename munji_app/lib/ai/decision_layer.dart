@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:math' as math;
 
+import 'beat_track.dart' show beatDedupSec;
 import 'packet_stream.dart' show GapCause;
 import 'rate_rules.dart';
 
@@ -19,6 +20,14 @@ import 'rate_rules.dart';
 //   the beat model's check, released, checked and trimmed; an asystole sent
 //   at once, never held), and _shock_recent for ventricular_activity. The
 //   rules themselves: rate_rules.dart.
+// - Part 8-3: on_beats and on_template_beats, with the beat bookkeeping
+//   (_add_beat, _close_run, _pattern_step, _break_beats,
+//   _update_hour_burden, _example: beat counts, daily beats, the peak hour's
+//   burden, NSVT and long runs, couplets and triplets, bigeminy and
+//   trigeminy, ectopy examples, beat windows); the WCT alert from the beat
+//   model's beats (_vt_check) or by template (_template_vt_check), through
+//   _vt_step, so _vt_active is live where 8-1 and 8-2 read it; and the
+//   VF/VT alert's evidence beats_guess (_vfvt_guess).
 //
 // Not here yet:
 // - Switches off in munji-ai's config. They stay in DecisionConfig; a
@@ -35,11 +44,9 @@ import 'rate_rules.dart';
 //   - rateVote (config.RATE_VOTE = False): window agreement (_vote_step,
 //     _analysed and the windows' analysed, rate_vote_held and
 //     rate_vote_unsure). Off, a rate episode starts on one window.
-// - Part 8-3: on_beats and on_template_beats; _vt_active (a WCT episode is
-//   open), false until then; the VF/VT alert's evidence beats_guess
-//   (_vfvt_guess, from on_beats' beats).
 // - Part 8-4: on_fast_narrow, on_patch_template and set_baseline; the
-//   recording requests (RECORD_ON, _keep_ecg; an alert's evidence save_ecg),
+//   recording requests (RECORD_ON, _keep_ecg; an alert's evidence save_ecg;
+//   each ectopy example's strip),
 //   the findings the gap search withheld (_keep_withheld,
 //   gap_search_withheld; a rate report's withheld is not read) and
 //   report().
@@ -220,8 +227,22 @@ class _Waiting {
   final bool asystole;
 }
 
-/// decision_layer.py DecisionLayer, parts 8-1 and 8-2 (the comment at the
-/// top of this file).
+/// A run of PVCs fast enough for VT (decision_layer.py nsvt and long_runs):
+/// its first and last beat (s), its beats and its rate.
+typedef VtRun = ({double start, double end, int beats, double bpm});
+
+/// decision_layer.py ectopy_examples: the first finding of a kind in a day,
+/// its first and last beat, and its example strip [start, end) (s).
+typedef EctopyExample = ({
+  String kind,
+  double firstBeat,
+  double lastBeat,
+  double start,
+  double end,
+});
+
+/// decision_layer.py DecisionLayer, parts 8-1, 8-2 and 8-3 (the comment at
+/// the top of this file).
 class DecisionLayer {
   DecisionLayer([DecisionConfig? cfg])
     : this._(_supported(cfg ?? const DecisionConfig()));
@@ -266,8 +287,59 @@ class DecisionLayer {
   int _otherWindows = 0;
   final List<Alert> _alerts = [];
 
-  /// A WCT episode is open: part 8-3; false until then.
-  final bool _vtActive = false;
+  // beats (on_beats)
+
+  /// (t, class), usable windows only.
+  final ListQueue<(double, String)> _beats = ListQueue();
+
+  /// (t, class) as received, for naming (_vfvtGuess).
+  final ListQueue<(double, String)> _raw = ListQueue();
+  double _lastBeatT = double.negativeInfinity;
+  double _lastRawT = double.negativeInfinity;
+  double _lastBeatsCall = double.negativeInfinity;
+
+  /// Usable beats continuous since.
+  double? _coverageStart;
+  final Map<String, int> _beatCounts = {'N': 0, 'PAC': 0, 'PVC': 0};
+
+  /// Day index -> [beats, PVCs].
+  final Map<int, List<int>> _dailyBeats = {};
+  ({double t, double burden, int beats})? _peakHourBurden;
+
+  /// Times of the current PVC run.
+  List<double> _run = [];
+  final List<VtRun> _nsvt = [];
+  final List<VtRun> _longRuns = [];
+
+  /// Normal beats since the last PVC.
+  int _sinceV = 0;
+  final Map<String, int> _cycles = {'bigeminy': 0, 'trigeminy': 0};
+  final Map<String, int> _patterns = {'bigeminy': 0, 'trigeminy': 0};
+  final Map<String, int> _runs = {'couplets': 0, 'triplets': 0};
+
+  /// A WCT episode is open.
+  bool _vtActive = false;
+  double _vtLastTrue = double.negativeInfinity;
+
+  /// What opened the WCT episode: "beats" or "template" (on_fast_narrow's
+  /// "baseline": part 8-4, which reads it).
+  // ignore: unused_field
+  String? _vtSource;
+  final List<EctopyExample> _ectopyExamples = [];
+
+  /// (day, kind) of the examples kept.
+  final Set<(int, String)> _examplesKept = {};
+  int _beatWindows = 0;
+  int _beatWindowsAnalysed = 0;
+
+  // ventricular rhythm by template (comparator verdicts per beat)
+
+  /// (t, unlike, plausible), usable windows only.
+  final ListQueue<(double, bool, bool)> _tb = ListQueue();
+  double _tbLast = double.negativeInfinity;
+
+  /// Usable comparator beats continuous since.
+  double? _tbCov;
 
   // the beat model's check before brady and tachycardia alerts, and pauses
   // with its switch (on_beat_check)
@@ -340,6 +412,41 @@ class DecisionLayer {
   /// The rate windows still waiting for the beat check (report()'s
   /// beat_check "waiting").
   int get waitingWindows => _waiting.length;
+
+  /// beat_counts: the beats counted (usable windows, deduped), by class.
+  Map<String, int> get beatCounts => UnmodifiableMapView(_beatCounts);
+
+  /// daily_beats: day index -> its beats and PVCs.
+  Map<int, ({int beats, int pvc})> get dailyBeats => {
+    for (final e in _dailyBeats.entries)
+      e.key: (beats: e.value[0], pvc: e.value[1]),
+  };
+
+  /// peak_hour_burden: the hour (ending at t) with the highest PVC burden,
+  /// with its beats; null until an hour of enough beats.
+  ({double t, double burden, int beats})? get peakHourBurden => _peakHourBurden;
+
+  /// nsvt: PVC runs over VT_MIN_BPM, under VT_SUSTAINED_SEC.
+  List<VtRun> get nsvt => UnmodifiableListView(_nsvt);
+
+  /// long_runs: PVC runs over VT_MIN_BPM, of VT_SUSTAINED_SEC or more.
+  List<VtRun> get longRuns => UnmodifiableListView(_longRuns);
+
+  /// runs: couplets and triplets.
+  Map<String, int> get runs => UnmodifiableMapView(_runs);
+
+  /// patterns: bigeminy and trigeminy episodes.
+  Map<String, int> get patterns => UnmodifiableMapView(_patterns);
+
+  /// ectopy_examples: one per kind a day.
+  List<EctopyExample> get ectopyExamples =>
+      UnmodifiableListView(_ectopyExamples);
+
+  /// beat_windows: every beat window seen (onBeats).
+  int get beatWindows => _beatWindows;
+
+  /// beat_windows_analysed: ... the gate passed at the morphology line.
+  int get beatWindowsAnalysed => _beatWindowsAnalysed;
 
   static DecisionConfig _supported(DecisionConfig c) {
     String? off;
@@ -415,6 +522,7 @@ class DecisionLayer {
           'bpm': bpm.isFinite ? bpm : null,
           'shadow_name': name,
           'p_vt': read,
+          'beats_guess': _vfvtGuess(t),
         }),
       );
     }
@@ -807,6 +915,330 @@ class DecisionLayer {
     ];
   }
 
+  // beats ---------------------------------------------------------------
+
+  /// on_beats: one beat-model window ending at [t]; [beats] (time s, "N",
+  /// "PAC" or "PVC"). [usable]: the gate passed this window at the
+  /// morphology line (config.GATE_MIN_P["morphology"]).
+  List<Alert> onBeats(
+    double t,
+    List<(double, String)> beats, {
+    bool usable = true,
+  }) {
+    _lastBeatsCall = t;
+    _beatWindows++;
+    if (usable) _beatWindowsAnalysed++;
+    // sorted(): by time, then by class name, as Python's tuple order
+    final incoming = [...beats]
+      ..sort((a, b) {
+        final c = a.$1.compareTo(b.$1);
+        return c != 0 ? c : a.$2.compareTo(b.$2);
+      });
+    for (final (bt, c) in incoming) {
+      // for naming only
+      if (bt > _lastRawT + beatDedupSec) {
+        _raw.addLast((bt, c));
+        _lastRawT = bt;
+      }
+    }
+    while (_raw.isNotEmpty && _raw.first.$1 < t - 2 * vfvtNamingLookbackSec) {
+      _raw.removeFirst();
+    }
+
+    if (!usable) {
+      _breakBeats();
+      return _emit(_vtStep(t, false));
+    }
+
+    for (final (bt, c) in incoming) {
+      if (bt <= _lastBeatT + beatDedupSec || !_beatCounts.containsKey(c)) {
+        continue;
+      }
+      _lastBeatT = bt;
+      _coverageStart ??= bt;
+      _addBeat(bt, c);
+    }
+    final keep = pyMax(pvcBurdenWindowSec, vtSustainedSec);
+    while (_beats.isNotEmpty && _beats.first.$1 < _lastBeatT - keep) {
+      _beats.removeFirst();
+    }
+    _updateHourBurden();
+    return _emit(_vtCheck(t));
+  }
+
+  /// on_template_beats: the comparator's verdicts (time s, unlike,
+  /// plausible) for the detector's beats in one window ending at [t].
+  /// [usable]: the gate accepted the window; [leadOff] as onRate.
+  List<Alert> onTemplateBeats(
+    double t,
+    List<(double, bool, bool)> beats, {
+    bool usable = true,
+    bool? leadOff,
+  }) {
+    if (!usable || leadOff == true) {
+      _tb.clear();
+      _tbCov = null;
+      return _emit(_vtStep(t, false));
+    }
+    // sorted(): by time, then unlike, then plausible (false first)
+    int b(bool v) => v ? 1 : 0;
+    final incoming = [...beats]
+      ..sort((x, y) {
+        var c = x.$1.compareTo(y.$1);
+        if (c == 0) c = b(x.$2) - b(y.$2);
+        return c != 0 ? c : b(x.$3) - b(y.$3);
+      });
+    for (final (bt, un, pl) in incoming) {
+      if (bt <= _tbLast + beatDedupSec) continue;
+      _tbLast = bt;
+      _tbCov ??= bt;
+      _tb.addLast((bt, un, pl));
+    }
+    while (_tb.isNotEmpty && _tb.first.$1 < _tbLast - vtSustainedSec - 5.0) {
+      _tb.removeFirst();
+    }
+    return _emit(_templateVtCheck(t));
+  }
+
+  List<Alert> _templateVtCheck(double t) {
+    final cov = _tbCov;
+    if (cov == null || _tb.isEmpty) return _vtStep(t, false);
+    final ref = _tb.last.$1;
+    final lo = ref - vtSustainedSec;
+    if (cov > lo + 60.0 / vtMinBpm) {
+      return _vtStep(ref, false); // not 30 s of usable beats yet
+    }
+    final win = [
+      for (final b in _tb)
+        if (b.$1 >= lo) b,
+    ];
+    final span = win.length > 1 ? win.last.$1 - win.first.$1 : 0.0;
+    if (span < vtSustainedSec - 60.0 / vtMinBpm) return _vtStep(ref, false);
+    final n = win.length;
+    final bpm = 60.0 * (n - 1) / span;
+    final sized = win.where((b) => b.$3).length / n;
+    final share = win.where((b) => b.$2 && b.$3).length / n;
+    final ok =
+        bpm > vtMinBpm &&
+        sized >= vtSustainedPvcFraction &&
+        share >= vtSustainedPvcFraction;
+    return _vtStep(ref, ok, share, bpm, 'template');
+  }
+
+  void _addBeat(double bt, String c) {
+    _beats.addLast((bt, c));
+    _beatCounts[c] = _beatCounts[c]! + 1;
+    final day = _dailyBeats.putIfAbsent(
+      _pyFloorDiv(bt, pvcBurdenDailySec),
+      () => [0, 0],
+    );
+    day[0] += 1;
+    day[1] += c == 'PVC' ? 1 : 0;
+    if (c == 'PVC') {
+      _run.add(bt);
+    } else {
+      _closeRun();
+    }
+    if (c == 'PAC') _example('PAC', bt, bt);
+    _patternStep(c);
+  }
+
+  void _closeRun() {
+    final run = _run;
+    _run = [];
+    if (run.length == 1) {
+      _example('PVC', run[0], run[0]);
+    } else if (run.length == 2) {
+      _runs['couplets'] = _runs['couplets']! + 1;
+      _example('couplet', run.first, run.last);
+    } else if (run.length == 3) {
+      _runs['triplets'] = _runs['triplets']! + 1;
+      _example('triplet', run.first, run.last);
+    }
+    if (run.length < vtMinBeats) return;
+    final dur = run.last - run.first;
+    final bpm = dur > 0 ? 60.0 * (run.length - 1) / dur : double.infinity;
+    if (bpm <= vtMinBpm) return;
+    final r = (start: run.first, end: run.last, beats: run.length, bpm: bpm);
+    if (dur < vtSustainedSec) {
+      _nsvt.add(r);
+      _example('NSVT', run.first, run.last);
+    } else {
+      _longRuns.add(r);
+    }
+  }
+
+  void _patternStep(String c) {
+    if (c == 'PVC') {
+      // A unit is (N PVC) or (N N PVC). The first unit of a pattern may
+      // follow any number of normal beats; the ones after it must keep the
+      // exact spacing, or the pattern restarts from this unit.
+      for (final (name, normals) in const [('bigeminy', 1), ('trigeminy', 2)]) {
+        final cycles = _cycles[name]!;
+        if (_sinceV == normals && cycles > 0) {
+          _cycles[name] = cycles + 1;
+        } else if (_sinceV >= normals) {
+          _cycles[name] = 1;
+        } else {
+          _cycles[name] = 0;
+        }
+        if (_cycles[name] == ectopyPatternMinCycles) {
+          _patterns[name] = _patterns[name]! + 1;
+          // the beats of those cycles, this PVC last
+          final k = (normals + 1) * ectopyPatternMinCycles;
+          final first = _beats.length >= k
+              ? _beats.elementAt(_beats.length - k).$1
+              : _beats.first.$1;
+          _example(name, first, _beats.last.$1);
+        }
+      }
+      _sinceV = 0;
+    } else if (c == 'N') {
+      _sinceV += 1;
+    } else {
+      // a PAC breaks the alternation
+      _sinceV = 0;
+      _cycles.updateAll((_, _) => 0);
+    }
+  }
+
+  /// _break_beats: a gap; close what was seen, start runs and patterns
+  /// afresh.
+  void _breakBeats() {
+    _closeRun();
+    _sinceV = 0;
+    _cycles.updateAll((_, _) => 0);
+    _coverageStart = null;
+  }
+
+  void _updateHourBurden() {
+    if (_beats.isEmpty) return;
+    final end = _lastBeatT;
+    final lo = end - pvcBurdenWindowSec;
+    var n = 0, pvc = 0;
+    for (final (bt, c) in _beats) {
+      if (bt > lo) {
+        n++;
+        if (c == 'PVC') pvc++;
+      }
+    }
+    // a full hour of beats (within a minute), and enough of them
+    if (n < pvcBurdenMinBeats ||
+        end - _beats.first.$1 < pvcBurdenWindowSec - 60) {
+      return;
+    }
+    final burden = pvc / n;
+    final peak = _peakHourBurden;
+    if (peak == null || burden > peak.burden) {
+      _peakHourBurden = (t: end, burden: burden, beats: n);
+    }
+  }
+
+  List<Alert> _vtCheck(double t) {
+    final cov = _coverageStart;
+    if (cov == null || _beats.isEmpty) return _vtStep(t, false);
+    final ref = _lastBeatT;
+    final lo = ref - vtSustainedSec;
+    if (cov > lo + 60.0 / vtMinBpm) {
+      return _vtStep(ref, false); // not 30 s of usable beats yet
+    }
+    final win = [
+      for (final b in _beats)
+        if (b.$1 >= lo) b,
+    ];
+    final span = win.length > 1 ? win.last.$1 - win.first.$1 : 0.0;
+    if (span < vtSustainedSec - 60.0 / vtMinBpm) return _vtStep(ref, false);
+    final frac = win.where((b) => b.$2 == 'PVC').length / win.length;
+    final bpm = 60.0 * (win.length - 1) / span;
+    final ok = frac >= vtSustainedPvcFraction && bpm > vtMinBpm;
+    return _vtStep(ref, ok, frac, bpm);
+  }
+
+  List<Alert> _vtStep(
+    double t,
+    bool ok, [
+    double? frac,
+    double? bpm,
+    String source = 'beats',
+  ]) {
+    final out = <Alert>[];
+    if (ok) {
+      if (!_vtActive) {
+        _vtActive = true;
+        _vtSource = source;
+        if (!_shockAlertOpen()) {
+          // rule: one alert per event
+          if (source == 'template') {
+            out.add(
+              Alert(
+                t,
+                'WCT',
+                'critical',
+                'template',
+                'wide-complex tachycardia, possible VT: beats unlike '
+                    "the patient's own, over 100 bpm, held for 30 s",
+                {'unlike_share': frac, 'bpm': bpm},
+              ),
+            );
+          } else {
+            out.add(
+              Alert(
+                t,
+                'WCT',
+                'critical',
+                'beats',
+                'wide-complex tachycardia, possible VT: '
+                    'ventricular beats held for 30 s',
+                {'pvc_fraction': frac, 'bpm': bpm},
+              ),
+            );
+          }
+        }
+      }
+      _vtLastTrue = t;
+    } else if (_vtActive && t - _vtLastTrue > vtSustainedSec) {
+      _vtActive = false;
+    }
+    return out;
+  }
+
+  /// _vfvt_guess: the beat rule, VT / VF / VF/VT from the beats of the last
+  /// few seconds. Evidence only ("beats_guess"); the namer gives the name.
+  String _vfvtGuess(double t) {
+    const lb = vfvtNamingLookbackSec;
+    if (_lastBeatsCall < t - lb) return 'VF/VT'; // no beat-model output for it
+    final recent = [
+      for (final (bt, c) in _raw)
+        if (t - lb <= bt && bt <= t) c,
+    ];
+    if (recent.isEmpty) return 'VF';
+    var run = 0, best = 0;
+    for (final c in recent) {
+      run = c == 'PVC' ? run + 1 : 0;
+      best = math.max(best, run);
+    }
+    return best >= vtMinBeats ? 'VT' : 'VF/VT';
+  }
+
+  /// _example: the first finding of this kind each day, one example strip
+  /// for the doctor's report.
+  void _example(String kind, double first, double last) {
+    if (!_examplesKept.add((_pyFloorDiv(first, pvcBurdenDailySec), kind))) {
+      return;
+    }
+    final start = first - exampleStripLeadSec;
+    final end = start + exampleStripSec;
+    // Its recording request, RecordingRequest(last, start, end,
+    // "example:<kind>"), comes with the recording requests in part 8-4.
+    _ectopyExamples.add((
+      kind: kind,
+      firstBeat: first,
+      lastBeat: last,
+      start: start,
+      end: end,
+    ));
+  }
+
   /// _vfvt_name: the namer's name for the alert being raised, and the P(VT)
   /// it read (the positive windows that confirmed it; the alert is named
   /// only when all of them agree).
@@ -851,6 +1283,60 @@ class DecisionLayer {
 /// or outside 0 to 1 (no name).
 double _probability(double? p) =>
     p != null && p >= 0.0 && p <= 1.0 ? p : double.nan;
+
+/// Python's int(a // b) of two floats, as CPython's float floor division
+/// works it out (fmod, then the quotient rounded).
+int _pyFloorDiv(double a, double b) {
+  final mod = a.remainder(b);
+  var div = (a - mod) / b;
+  if (mod != 0 && (b < 0) != (mod < 0)) div -= 1.0;
+  if (div == 0) return 0;
+  var floor = div.floorToDouble();
+  if (div - floor > 0.5) floor += 1.0;
+  return floor.toInt();
+}
+
+/// config.PVC_BURDEN_WINDOW_SEC: the PVC burden is read over an hour, the
+/// shortest period not dominated by a single run.
+const double pvcBurdenWindowSec = 3600.0;
+
+/// config.PVC_BURDEN_DAILY_SEC: and per day, the figure the literature and a
+/// clinician use.
+const double pvcBurdenDailySec = 86400.0;
+
+/// config.PVC_BURDEN_MIN_BEATS: below this many beats the percentage is
+/// noise.
+const int pvcBurdenMinBeats = 200;
+
+/// config.VT_MIN_BEATS: three or more consecutive ventricular beats over
+/// VT_MIN_BPM are a run of VT.
+const int vtMinBeats = 3;
+
+/// config.VT_MIN_BPM: strictly above.
+const double vtMinBpm = 100.0;
+
+/// config.VT_SUSTAINED_SEC: sustained VT lasts more than 30 s,
+/// nonsustained ends on its own before.
+const double vtSustainedSec = 30.0;
+
+/// config.VT_SUSTAINED_PVC_FRACTION: of the beats of the last 30 s, ventricular
+/// (tolerates about one missed PVC in five: eval/vt_run_simulation.py).
+const double vtSustainedPvcFraction = 0.80;
+
+/// config.ECTOPY_PATTERN_MIN_CYCLES: bigeminy and trigeminy from three
+/// repeated cycles (a detection convention of arrhythmia-analysis software).
+const int ectopyPatternMinCycles = 3;
+
+/// config.VFVT_NAMING_LOOKBACK_SEC: the beat rule's look-back (beats_guess).
+const double vfvtNamingLookbackSec = 10.0;
+
+/// config.EXAMPLE_STRIP_SEC: an example strip is 10 s, a standard 12-lead
+/// ECG's rhythm strip. Ours.
+const double exampleStripSec = 10.0;
+
+/// config.EXAMPLE_STRIP_LEAD_SEC: starting 2 s before the finding's first
+/// beat, so its onset shows. Ours.
+const double exampleStripLeadSec = 2.0;
 
 /// config.CONFIRMATION: (n, m), n positive windows of the last m, per rule.
 /// The rate rules carry their own persistence (beats held, or the gap), so
