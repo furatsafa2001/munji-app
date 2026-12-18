@@ -9,10 +9,10 @@ import 'dart:typed_data';
 //
 // Part 8-2 ports what the decision layer's beat check needs; the rate engine
 // (7-6a: rate_engine.dart, qrs_detect.dart, p_wave.dart, beat_match.dart)
-// builds on it, so it depends on nothing of the decision layer. Not here
-// yet: sliding_reports, the gap search, qrs_amplitudes_mv, RateReport's
-// carry and gap_search, and beat_check's place_and_floor and BeatTrack
-// (7-6b).
+// builds on it, so it depends on nothing of the decision layer; 7-6b adds
+// qrs_amplitudes_mv (rate_engine.dart) and beat_check's place_and_floor and
+// BeatTrack (beat_track.dart). Not here yet: sliding_reports, the gap search,
+// and RateReport's carry and gap_search.
 //
 // Every number is the same, bit for bit: Python's round (a tie to the even
 // one), its float formatting, and numpy's sum (pairwise), mean and median

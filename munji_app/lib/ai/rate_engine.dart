@@ -12,11 +12,12 @@ import 'rate_rules.dart';
 //
 // The rules from RR intervals to findings, the findings and RateReport are
 // in rate_rules.dart; this file adds the beats (qrs_detect.dart), the gaps
-// and the QRS width. Not here: FAST_NARROW_LABEL (off, so no fast_narrow
-// finding), gap_search (GAP_SEARCH off), ref_amp_mv, carry and template
-// (not in the app's call), qrs_amplitudes_mv (analyse does not use it),
-// sliding_reports (the app runs the windows), BeatTrack (7-6b) and the
-// wiring into AiSignal (7-6c).
+// and the QRS width, and qrs_amplitudes_mv, which analyse does not use but
+// beat_check.place_and_floor does (beat_track.dart, 7-6b). Not here:
+// FAST_NARROW_LABEL (off, so no fast_narrow finding), gap_search
+// (GAP_SEARCH off), ref_amp_mv, carry and template (not in the app's call),
+// sliding_reports (the app runs the windows) and the wiring into AiSignal
+// (7-6c).
 
 // ------------------------------------------------------------------ config
 // munji_ai/config.py and features/sqi.py, each with its source there.
@@ -46,6 +47,10 @@ const int qrsSearchHalfMs = 100;
 /// or equipment, not signal.
 const double minDynamicRange = 1e-3;
 
+/// config.QRS_AMP_HALF_MS: a beat's size is read over +/- this (a QRS up to
+/// 120 ms, the upper limit of a normal complex).
+const int qrsAmpHalfMs = 60;
+
 // Sample counts at 250 samples/s, as rate_engine.py derives them (int()
 // truncates).
 
@@ -63,6 +68,12 @@ final int widthHalfN = math.max(
 
 /// max(1, int(0.040 x fs)): lobes closer than 40 ms are joined; 10.
 final int widthBridgeN = math.max(1, (0.040 * targetFs).toInt());
+
+/// max(1, int(QRS_AMP_HALF_MS / 1000 x fs)): 15 (qrs_amplitudes_mv).
+final int rateAmpHalfN = math.max(
+  1,
+  (qrsAmpHalfMs / 1000.0 * targetFs).toInt(),
+);
 
 // ------------------------------------------------------------------ measure
 
@@ -93,6 +104,33 @@ longGaps(List<double> x, List<int> peaks) {
     ));
   }
   return out;
+}
+
+/// rate_engine.qrs_amplitudes_mv: each peak's size, peak to valley of
+/// x[max(0, p - rateAmpHalfN) : min(n, p + rateAmpHalfN + 1)] (the EC13
+/// definition); 0.0 for an empty stretch, NaN when it holds a NaN (numpy's
+/// ptp).
+Float64List qrsAmplitudesMv(Float64List x, List<int> peaks) {
+  final n = x.length;
+  final amps = Float64List(peaks.length);
+  for (var i = 0; i < peaks.length; i++) {
+    final p = peaks[i];
+    final a = math.max(0, p - rateAmpHalfN);
+    final b = math.min(n, p + rateAmpHalfN + 1);
+    if (b <= a) continue; // an empty stretch: 0.0
+    var hi = x[a], lo = x[a];
+    for (var j = a; j < b; j++) {
+      final v = x[j];
+      if (v.isNaN) {
+        hi = lo = double.nan;
+        break;
+      }
+      if (v > hi) hi = v;
+      if (v < lo) lo = v;
+    }
+    amps[i] = hi - lo;
+  }
+  return amps;
 }
 
 /// rate_engine.qrs_widths_ms: each beat's width, ms, from the derivative
