@@ -1,7 +1,8 @@
 import 'dart:collection';
 import 'dart:math' as math;
 
-import 'beat_track.dart' show beatDedupSec;
+import 'beat_track.dart' show beatDedupSec, beatStrideSec;
+import 'fast_narrow.dart';
 import 'packet_stream.dart' show GapCause;
 import 'rate_rules.dart';
 
@@ -28,8 +29,13 @@ import 'rate_rules.dart';
 //   model's beats (_vt_check) or by template (_template_vt_check), through
 //   _vt_step, so _vt_active is live where 8-1 and 8-2 read it; and the
 //   VF/VT alert's evidence beats_guess (_vfvt_guess).
+// - Part 8-4: on_fast_narrow (with _possible_vt_open and _tachy_told; its
+//   events: fast_narrow.dart FastNarrowEvent), set_baseline and
+//   on_patch_template; the recording requests (RecordingRequest, RECORD_ON,
+//   _keep_ecg: an alert's evidence save_ecg, each ectopy example's strip,
+//   take_recording_requests); and report(), as app_golden.plain gives it.
 //
-// Not here yet:
+// Not here:
 // - Switches off in munji-ai's config. They stay in DecisionConfig; a
 //   DecisionLayer made with one on throws UnsupportedError until it is
 //   ported:
@@ -44,12 +50,13 @@ import 'rate_rules.dart';
 //   - rateVote (config.RATE_VOTE = False): window agreement (_vote_step,
 //     _analysed and the windows' analysed, rate_vote_held and
 //     rate_vote_unsure). Off, a rate episode starts on one window.
-// - Part 8-4: on_fast_narrow, on_patch_template and set_baseline; the
-//   recording requests (RECORD_ON, _keep_ecg; an alert's evidence save_ecg;
-//   each ectopy example's strip),
-//   the findings the gap search withheld (_keep_withheld,
-//   gap_search_withheld; a rate report's withheld is not read) and
-//   report().
+//   report() gives the fields of these three as munji-ai does while they
+//   are off: vfvt_held [] and rate_vote {rule: null, held and unsure 0}.
+// - The findings the gap search withheld (_keep_withheld,
+//   gap_search_withheld): gap_search.GAP_SEARCH is off in munji-ai, the
+//   Dart rate engine has no gap search, and the Dart RateReport carries no
+//   withheld, so _keep_withheld has nothing to read. report() gives
+//   gap_search_withheld [], as munji-ai does while it is off.
 
 /// decision_layer.py DecisionConfig: the same defaults, each from where
 /// munji-ai takes it.
@@ -321,9 +328,8 @@ class DecisionLayer {
   bool _vtActive = false;
   double _vtLastTrue = double.negativeInfinity;
 
-  /// What opened the WCT episode: "beats" or "template" (on_fast_narrow's
-  /// "baseline": part 8-4, which reads it).
-  // ignore: unused_field
+  /// What opened the WCT episode: "beats", "template" or "baseline"
+  /// (onFastNarrow); _possibleVtOpen reads it.
   String? _vtSource;
   final List<EctopyExample> _ectopyExamples = [];
 
@@ -331,6 +337,20 @@ class DecisionLayer {
   final Set<(int, String)> _examplesKept = {};
   int _beatWindows = 0;
   int _beatWindowsAnalysed = 0;
+  final List<RecordingRequest> _recordingRequests = [];
+  int _recordingsTaken = 0;
+
+  // fast narrow rhythm: every event the tracker sent, and what became of it
+  final List<FastNarrowLogEntry> _fastNarrowLog = [];
+
+  // the patient's own beat, from the wide-baseline model (null: not known
+  // yet)
+  bool? _baselineWide;
+  double? _baselineP;
+
+  // the patient's QRS size on this patch's template (onPatchTemplate)
+  double? _patchQrsMv;
+  int _smallTries = 0;
 
   // ventricular rhythm by template (comparator verdicts per beat)
 
@@ -447,6 +467,29 @@ class DecisionLayer {
 
   /// beat_windows_analysed: ... the gate passed at the morphology line.
   int get beatWindowsAnalysed => _beatWindowsAnalysed;
+
+  /// recording_requests: every ECG strip asked for, in order.
+  List<RecordingRequest> get recordingRequests =>
+      UnmodifiableListView(_recordingRequests);
+
+  /// fast_narrow_log: every alert or report event onFastNarrow took, with
+  /// its outcome and a copy of its info.
+  List<FastNarrowLogEntry> get fastNarrowLog =>
+      UnmodifiableListView(_fastNarrowLog);
+
+  /// baseline_wide: the wide-baseline model's answer (setBaseline); null
+  /// until set.
+  bool? get baselineWide => _baselineWide;
+
+  /// baseline_p: its P(wide), null if not given.
+  double? get baselineP => _baselineP;
+
+  /// patch_qrs_mv: the patient's QRS size on this patch's latest template
+  /// (onPatchTemplate), mV; null until one.
+  double? get patchQrsMv => _patchQrsMv;
+
+  /// _vt_active: a WCT episode is open.
+  bool get vtActive => _vtActive;
 
   static DecisionConfig _supported(DecisionConfig c) {
     String? off;
@@ -582,7 +625,9 @@ class DecisionLayer {
   /// from a later call; an asystole among them is sent now. The returned
   /// alerts can then include those of earlier windows, each with its own t.
   /// The families that do not wait are decided now, as with the check off.
-  /// Of [rate] only its findings are read (its withheld: part 8-4).
+  /// Of [rate] only its findings are read. The gap search's withheld
+  /// findings (_keep_withheld) are not ported: gap_search.GAP_SEARCH is off
+  /// in munji-ai and the Dart RateReport carries no withheld.
   List<Alert> onRate(
     double t,
     RateReport? rate, {
@@ -594,7 +639,7 @@ class DecisionLayer {
     final notices = _rateNotices(t, usable, leadOff, complete);
     final found = _counted(rate, usable, leadOff, complete);
     // _analysed: window agreement only (rateVote, not ported)
-    // _keep_withheld: part 8-4
+    // _keep_withheld: not ported (no gap search here; the header says why)
     if (!_checking()) {
       return _emit([
         ...notices,
@@ -966,6 +1011,133 @@ class DecisionLayer {
     return _emit(_vtCheck(t));
   }
 
+  /// on_fast_narrow: events from the fast narrow tracker. [usable]: the gate
+  /// accepted the window they belong to; [leadOff] as onRate. A "template"
+  /// event is passed over (the app stores it) and not logged.
+  List<Alert> onFastNarrow(
+    List<FastNarrowEvent> events, {
+    bool usable = true,
+    bool? leadOff,
+  }) {
+    final out = <Alert>[];
+    for (final e in events) {
+      final kind = e.kind, t = e.t, info = Map<String, Object?>.of(e.info);
+      if (kind != 'alert' && kind != 'report') {
+        continue; // "template": the app stores it
+      }
+      final String outcome;
+      if (cfg.ventricularHold.contains('fast_narrow') && _possibleVtOpen()) {
+        outcome = 'held: ventricular';
+      } else if (leadOff == true || !usable) {
+        outcome = 'held: signal';
+      } else if (kind == 'report') {
+        outcome = 'entered';
+      } else if (_baselineWide == true && _vtActive) {
+        outcome = 'entered: WCT open'; // this WCT was already sent
+      } else if (_baselineWide == true) {
+        // by width a WCT: critical, even after a tachycardia warning; one
+        // WCT alert per event
+        outcome = 'sent: WCT (wide baseline)';
+        _vtActive = true;
+        _vtLastTrue = t;
+        _vtSource = 'baseline';
+        out.add(
+          Alert(
+            t,
+            'WCT',
+            'critical',
+            'fast_narrow+baseline',
+            'wide-complex tachycardia, possible VT: a sudden fast regular '
+                'rhythm in a patient whose own beat is wide (bundle branch '
+                'block or paced)',
+            {
+              for (final k in _fastNarrowEvidence) k: _num(info[k]),
+              'baseline': 'wide',
+              'p_wide': _num(_baselineP),
+            },
+          ),
+        );
+      } else if (_tachyTold()) {
+        outcome = 'entered: rate alert open';
+        _keepEcg(t, 'fast_narrow'); // same episode: keep its ECG
+      } else {
+        outcome = 'sent';
+        out.add(
+          Alert(
+            t,
+            'fast_narrow',
+            'warning',
+            'fast_narrow',
+            'fast regular heartbeat with the usual beat shape (possible '
+                'SVT); a doctor should confirm on an ECG',
+            {for (final k in _fastNarrowEvidence) k: _num(info[k])},
+          ),
+        );
+      }
+      _fastNarrowLog.add((t: t, kind: kind, outcome: outcome, info: info));
+    }
+    return _emit(out);
+  }
+
+  /// set_baseline: the wide-baseline model's answer on this patch's
+  /// template.
+  void setBaseline(bool wide, [double? pWide]) {
+    _baselineWide = wide;
+    _baselineP = pWide;
+  }
+
+  /// on_patch_template: the patient's QRS size, peak to valley in mV, on a
+  /// template the app has just made for this patch: at patch-on, and again
+  /// after the patient moves the patch (a moved patch is a new patch-on).
+  ///
+  /// Under config.SMALL_QRS_MV the signal is small. The first small
+  /// template asks the patient to move the patch ("small_signal", for the
+  /// patient); when the next is small too, the caregiver is told once
+  /// ("small_signal_persistent", for the caregiver). A template of normal
+  /// size starts the count again. It turns no alert off. Null or not finite
+  /// (no template yet): nothing.
+  List<Alert> onPatchTemplate(double t, double? qrsMv) {
+    if (qrsMv == null || !qrsMv.isFinite) return [];
+    _patchQrsMv = qrsMv;
+    if (qrsMv >= smallQrsMv) {
+      _smallTries = 0;
+      return [];
+    }
+    _smallTries++;
+    final ev = <String, Object?>{
+      'qrs_mv': pyRoundTo(qrsMv, 3),
+      'limit_mv': smallQrsMv,
+      'try': _smallTries,
+    };
+    if (_smallTries == 1) {
+      return _emit([
+        Alert(
+          t,
+          'small_signal',
+          'info',
+          'device',
+          'the heartbeat signal is small; move the patch to its place and '
+              'press it on firmly',
+          {...ev, 'audience': 'patient'},
+        ),
+      ]);
+    }
+    if (_smallTries == smallQrsTries) {
+      return _emit([
+        Alert(
+          t,
+          'small_signal_persistent',
+          'info',
+          'device',
+          'the heartbeat signal stays small; heart-rate alerts are less '
+              'reliable for this patient',
+          {...ev, 'audience': 'caregiver'},
+        ),
+      ]);
+    }
+    return [];
+  }
+
   /// on_template_beats: the comparator's verdicts (time s, unlike,
   /// plausible) for the detector's beats in one window ending at [t].
   /// [usable]: the gate accepted the window; [leadOff] as onRate.
@@ -1023,6 +1195,30 @@ class DecisionLayer {
         sized >= vtSustainedPvcFraction &&
         share >= vtSustainedPvcFraction;
     return _vtStep(ref, ok, share, bpm, 'template');
+  }
+
+  /// _possible_vt_open: ShockableNet saw danger, or a WCT episode is open
+  /// that is not the tracker's own (wide baseline): then the tracker's
+  /// events are held.
+  bool _possibleVtOpen() =>
+      _shockAlertOpen() ||
+      _shockRecent.any((p) => p) ||
+      (_vtActive && _vtSource != 'baseline');
+
+  /// _tachy_told: a sustained-tachycardia notification is open (sent,
+  /// episode not over). One still waiting for the beat check
+  /// (cfg.beatCheckTachy) is not: it may yet be held.
+  bool _tachyTold() {
+    final ep = _rate['tachy'];
+    return ep != null && ep.active && _rateLevel.containsKey('tachy');
+  }
+
+  /// take_recording_requests: the recording requests not yet handed to the
+  /// app.
+  List<RecordingRequest> takeRecordingRequests() {
+    final fresh = _recordingRequests.sublist(_recordingsTaken);
+    _recordingsTaken = _recordingRequests.length;
+    return fresh;
   }
 
   void _addBeat(double bt, String c) {
@@ -1228,8 +1424,7 @@ class DecisionLayer {
     }
     final start = first - exampleStripLeadSec;
     final end = start + exampleStripSec;
-    // Its recording request, RecordingRequest(last, start, end,
-    // "example:<kind>"), comes with the recording requests in part 8-4.
+    _recordingRequests.add(RecordingRequest(last, start, end, 'example:$kind'));
     _ectopyExamples.add((
       kind: kind,
       firstBeat: first,
@@ -1261,12 +1456,17 @@ class DecisionLayer {
     return (name, [for (final p in read) p.isFinite ? p : null]);
   }
 
-  /// _emit: who is told. A cardiac alert reaches the patient with a symptom
-  /// question and the caregiver by its route (config.ASK_PATIENT_FIRST); a
-  /// device notice names its own audience instead. The ECG kept around an
-  /// alert (RECORD_ON, _keep_ecg): part 8-4.
+  /// _emit: an alert of a RECORD_ON kind keeps the ECG around it (its
+  /// evidence save_ecg); then who is told. A cardiac alert reaches the
+  /// patient with a symptom question and the caregiver by its route
+  /// (config.ASK_PATIENT_FIRST); a device notice names its own audience
+  /// instead.
   List<Alert> _emit(List<Alert> out) {
     for (final a in out) {
+      if (recordOn.contains(a.kind)) {
+        final req = _keepEcg(a.t, a.kind, a.evidence['shadow_name'] as String?);
+        a.evidence['save_ecg'] = {'start': req.start, 'end': req.end};
+      }
       if (a.source != 'device') {
         a.evidence['caregiver'] = askPatientFirst.contains(a.kind)
             ? 'ask_patient_first'
@@ -1277,7 +1477,220 @@ class DecisionLayer {
     _alerts.addAll(out);
     return out;
   }
+
+  /// _keep_ecg: keep the ECG from ECG_SAVE_BEFORE_SEC before [t] to
+  /// ECG_SAVE_AFTER_SEC after it.
+  RecordingRequest _keepEcg(double t, String reason, [String? shadowName]) {
+    final req = RecordingRequest(
+      t,
+      t - ecgSaveBeforeSec,
+      t + ecgSaveAfterSec,
+      reason,
+      shadowName,
+    );
+    _recordingRequests.add(req);
+    return req;
+  }
+
+  // outputs ---------------------------------------------------------------
+
+  /// report(), as munji-ai's export/app_golden.py plain gives it, so
+  /// jsonEncode takes it: String keys (a day as its number), lists for
+  /// tuples and records, null for a number that is not finite.
+  Map<String, Object?> report() {
+    final n = _rhythmWindows;
+    return _plain({
+      'rhythm_windows': n,
+      'af_windows': _afWindows,
+      'af_burden': n != 0 ? _afWindows / n : 0.0,
+      'af_minutes': _afWindows * rhythmStrideSec / 60.0,
+      'other_windows': _otherWindows,
+      'rate_report_windows': rateReportWindows,
+      'no_data_windows': _noDataWindows,
+      'lead_off_windows': _leadOffWindows,
+      'poor_signal_windows': _poorSignalWindows,
+      'beats': Map.of(_beatCounts),
+      'pac_count': _beatCounts['PAC'],
+      'pvc_burden': _burdenReport(),
+      'nsvt': _nsvt.length,
+      'couplets': _runs['couplets'],
+      'triplets': _runs['triplets'],
+      'baseline_wide': _baselineWide,
+      'patch_qrs_mv': _patchQrsMv,
+      'small_signal': _patchQrsMv != null && _patchQrsMv! < smallQrsMv,
+      'nsvt_runs': [for (final r in _nsvt) _runRow(r)],
+      'long_vt_runs': [for (final r in _longRuns) _runRow(r)],
+      'bigeminy_episodes': _patterns['bigeminy'],
+      'trigeminy_episodes': _patterns['trigeminy'],
+      'ectopy_examples': [
+        for (final e in _ectopyExamples)
+          {
+            'kind': e.kind,
+            'first_beat': e.firstBeat,
+            'last_beat': e.lastBeat,
+            'start': e.start,
+            'end': e.end,
+          },
+      ],
+      'analysis_hours': _analysisHours(),
+      'recording_requests': [
+        for (final r in _recordingRequests)
+          [r.t, r.start, r.end, r.reason, r.shadowName],
+      ],
+      'fast_narrow': _fastNarrowReport(),
+      // the own-beat check (cfg.ownBeatCheck), off: nothing held
+      'vfvt_held': <Object?>[],
+      // the gap search, not ported (the header says why)
+      'gap_search_withheld': <Object?>[],
+      'beat_check': {..._beatCheckCounts, 'waiting': _waiting.length},
+      // window agreement (cfg.rateVote), off: no rule, and its counts
+      // for decision_layer.py VOTED_FAMILIES at 0
+      'rate_vote': {
+        'rule': null,
+        'held': {'absence': 0, 'brady': 0},
+        'unsure': {'absence': 0, 'brady': 0},
+      },
+      'alerts': [
+        for (final a in _alerts) [a.t, a.kind, a.severity],
+      ],
+    }) as Map<String, Object?>;
+  }
+
+  /// _fast_narrow_report: for the doctor, every alert sent and every entry,
+  /// with its numbers, and how many events were held.
+  Map<String, Object?> _fastNarrowReport() {
+    final log = _fastNarrowLog;
+    return {
+      'alerts': [
+        for (final e in log)
+          if (e.kind == 'alert' && e.outcome == 'sent') [e.t, e.info],
+      ],
+      'wct_wide_baseline': [
+        for (final e in log)
+          if (e.outcome == 'sent: WCT (wide baseline)') [e.t, e.info],
+      ],
+      'entries': [
+        for (final e in log)
+          if (e.outcome.startsWith('entered')) [e.t, e.info],
+      ],
+      'held': log.where((e) => e.outcome.startsWith('held')).length,
+    };
+  }
+
+  /// _burden_report: the PVC burden of each day of PVC_BURDEN_MIN_BEATS
+  /// beats or more, and of the peak hour, each with its tier.
+  Map<String, Object?> _burdenReport() {
+    String tier(double b) {
+      final names = [
+        for (final MapEntry(:key, :value) in pvcBurden.entries)
+          if (b >= value) key,
+      ];
+      return names.isNotEmpty ? names.last : '';
+    }
+
+    final daily = <int, Object?>{};
+    for (final day in _dailyBeats.keys.toList()..sort()) {
+      final [n, v] = _dailyBeats[day]!;
+      if (n >= pvcBurdenMinBeats) {
+        daily[day] = {
+          'beats': n,
+          'pvc': v,
+          'burden': v / n,
+          'tier': tier(v / n),
+        };
+      }
+    }
+    final peak = _peakHourBurden;
+    return {
+      'peak_hour': peak == null
+          ? null
+          : {
+              't': peak.t,
+              'burden': peak.burden,
+              'beats': peak.beats,
+              'tier': tier(peak.burden),
+            },
+      'daily': daily,
+    };
+  }
+
+  /// _analysis_hours: hours of signal. Each rate window adds one stride
+  /// (2.5 s), each beat window one beat stride (10 s).
+  Map<String, Object?> _analysisHours() {
+    const r = rulesStrideSec / 3600.0, b = beatStrideSec / 3600.0;
+    return {
+      'rate': {
+        'monitored': _rateWindows * r,
+        'analysed': _rateWindowsAnalysed * r,
+        'poor_signal': _poorSignalWindows * r,
+        'lead_off': _leadOffWindows * r,
+        'no_data': _noDataWindows * r,
+      },
+      'beats': {
+        'analysed': _beatWindowsAnalysed * b,
+        'poor_signal': (_beatWindows - _beatWindowsAnalysed) * b,
+      },
+    };
+  }
 }
+
+/// decision_layer.py RecordingRequest: keep the ECG from [start] to [end]
+/// (seconds); the app does the saving.
+class RecordingRequest {
+  const RecordingRequest(
+    this.t,
+    this.start,
+    this.end,
+    this.reason, [
+    this.shadowName,
+  ]);
+
+  final double t;
+  final double start;
+  final double end;
+  final String reason;
+  final String? shadowName;
+}
+
+/// fast_narrow_log's (t, kind, outcome, info).
+typedef FastNarrowLogEntry = ({
+  double t,
+  String kind,
+  String outcome,
+  Map<String, Object?> info,
+});
+
+/// The tracker's numbers an alert of onFastNarrow carries, in order.
+const List<String> _fastNarrowEvidence = [
+  'bpm',
+  'onset_drop',
+  'rate_before',
+  'regular_ms',
+  'lorenz',
+  'share',
+];
+
+/// decision_layer.py _num: a plain float for the alert's evidence; null for
+/// NaN or missing.
+double? _num(Object? v) {
+  if (v is! num) return null;
+  final f = v.toDouble();
+  return f.isFinite ? f : null;
+}
+
+/// nsvt_runs' and long_vt_runs' (start, end, beats, bpm).
+List<Object?> _runRow(VtRun r) => [r.start, r.end, r.beats, r.bpm];
+
+/// export/app_golden.py plain: maps with String keys, lists, and null for a
+/// number that is not finite (JSON has no NaN).
+Object? _plain(Object? v) => switch (v) {
+  Map() => {
+    for (final MapEntry(:key, :value) in v.entries) '$key': _plain(value),
+  },
+  List() => [for (final u in v) _plain(u)],
+  double() when !v.isFinite => null,
+  _ => v,
+};
 
 /// decision_layer.py _probability: p as a probability, or NaN when missing
 /// or outside 0 to 1 (no name).
@@ -1337,6 +1750,45 @@ const double exampleStripSec = 10.0;
 /// config.EXAMPLE_STRIP_LEAD_SEC: starting 2 s before the finding's first
 /// beat, so its onset shows. Ours.
 const double exampleStripLeadSec = 2.0;
+
+/// decision_layer.py RECORD_ON: alerts that ask for the ECG around them to
+/// be kept.
+const List<String> recordOn = [
+  'VF/VT',
+  'VF',
+  'VT',
+  'asystole',
+  'profound_bradycardia',
+  'WCT',
+  'fast_narrow',
+];
+
+/// config.ECG_SAVE_BEFORE_SEC: the ECG kept before an alert.
+const double ecgSaveBeforeSec = 30.0;
+
+/// config.ECG_SAVE_AFTER_SEC: the ECG kept after an alert.
+const double ecgSaveAfterSec = 30.0;
+
+/// config.SMALL_QRS_MV: a QRS under it is small (Philips: QRS amplitude
+/// greater than 0.5 mV; EC13: rate meters count QRS of 0.5 to 5 mV).
+const double smallQrsMv = 0.5;
+
+/// config.SMALL_QRS_TRIES: small templates in a row before the caregiver is
+/// told.
+const int smallQrsTries = 2;
+
+/// config.PVC_BURDEN: the PVC burden's tiers, the lowest first.
+const Map<String, double> pvcBurden = {
+  'info': 0.05,
+  'warning': 0.10,
+  'critical': 0.15,
+};
+
+/// config.WINDOW_STRIDE_SEC["rhythm"]: a RhythmNet window every 15 s.
+const double rhythmStrideSec = 15.0;
+
+/// config.RULES_STRIDE_SEC: a rate window every 2.5 s.
+const double rulesStrideSec = 2.5;
 
 /// config.CONFIRMATION: (n, m), n positive windows of the last m, per rule.
 /// The rate rules carry their own persistence (beats held, or the gap), so
