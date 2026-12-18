@@ -3,10 +3,14 @@ import 'dart:typed_data';
 
 import '../services/device_config.dart';
 import 'ai_timeline.dart';
+import 'beat_track.dart';
 import 'beat_windows.dart';
 import 'decision_layer.dart';
 import 'gate_frames.dart';
+import 'p_wave.dart';
 import 'packet_stream.dart';
+import 'rate_engine.dart' show analyse;
+import 'rate_rules.dart' show BeatUpdate, RateReport;
 import 'stream_filter.dart';
 
 /// The models the signal side runs, as functions, so that this class does
@@ -76,12 +80,27 @@ typedef RhythmRow = ({
   GapCause? noData,
 });
 
+/// One rate window [start, end): [report] the rate engine's on it, null
+/// when a sample is missing ([noData]); [pWave] whether the patient's P wave
+/// was set at that tick (app_reference.py: self.p_wave is not None).
+typedef RateRow = ({
+  double t,
+  int start,
+  int end,
+  bool usable,
+  bool? leadOff,
+  double? mean,
+  RateReport? report,
+  bool pWave,
+  GapCause? noData,
+});
+
 /// The signal side of munji-ai's reference on the AI path's timeline:
 /// munji_ai/inference/app_reference.py AppReference (push, stop, missing,
 /// _resume, finish, _run_ticks, _tick, _gate_blocks, _usable, _lead_off,
-/// _no_data, _beat_window, _beat_window_no_data, _shockable, _rhythm),
-/// section "Gaps and new measurements". It listens to its [timeline] and
-/// works as the samples come.
+/// _no_data, _beat_window, _beat_window_no_data, _shockable, _rate,
+/// _rate_no_data, _rhythm), section "Gaps and new measurements". It listens
+/// to its [timeline] and works as the samples come.
 ///
 /// - The filter: the samples go through a [StreamFilter] as they come. When
 ///   they stop, it is flushed (its last samples are final then); missing
@@ -92,9 +111,21 @@ typedef RhythmRow = ({
 ///   this 2.5 s grid). The grid goes on over a gap and over a new
 ///   measurement: a new session starts from a new AiSignal.
 /// - Each tick, in order: the gate's new 5 s blocks, the beat window (20 s
-///   every 10 s), ShockableNet (5 s every 2.5 s), RhythmNet (30 s every
-///   15 s). A block or window with a sample missing runs no model: its row
-///   says why ([GapCause]: patch first, then bluetooth, then intended).
+///   every 10 s), the rate engine's report (40 s, every tick), ShockableNet
+///   (5 s every 2.5 s), the rate row, RhythmNet (30 s every 15 s); the
+///   report comes before ShockableNet as the reference hands it on with
+///   it. A block or window with a sample missing runs no model and no rate
+///   engine: its row says why ([GapCause]: patch first, then bluetooth,
+///   then intended).
+/// - The rate engine (7-6c): [analyse] on each 40 s window with every
+///   sample, with [pWave]; its [rateRows]. [pWave] is the patient's P wave,
+///   which patch-on (7-4) sets when it learns it; null until then, and set
+///   back to null by a new measurement, as _resume.
+/// - The beat check (7-6c): one [BeatTrack] for the whole wear (a gap or a
+///   new measurement does not restart it, as the reference): each beat
+///   window adds its beats ([beatChecks]), every class; a window with a
+///   sample missing is not analysed. finish() adds its flush. placeAndFloor
+///   reads x[0:e] from the start of the wear, as the reference does.
 /// - usable and mean: [BeatPost.judge] on the gate's blocks the window
 ///   reads, at the stage's line (morphology for the beat window, rhythm for
 ///   ShockableNet and RhythmNet). A block with a sample missing gives a
@@ -107,10 +138,12 @@ typedef RhythmRow = ({
 /// - The timeline's mark_lead_off check: samples a tick has read already
 ///   cannot be marked (a StateError), as app_reference.py.
 ///
-/// Not here: patch-on, the comparator, the rate engine, the SVT tracker and
-/// the decision layer; the app's clock (it waits for the engineer's test,
-/// stage 2b); trimming the wear for live data: the whole wear is kept, as
-/// the reference keeps it.
+/// Not here: patch-on, the comparator, the peak stream the comparator reads
+/// (_stream, _last_peak, _first_rate, _trim: it goes with the comparator,
+/// built from [rateRows]' reports), the SVT tracker and the decision layer
+/// (on_rate and on_beat_check come with the calls stage); the app's clock
+/// (it waits for the engineer's test, stage 2b); trimming the wear for live
+/// data: the whole wear is kept, as the reference keeps it.
 class AiSignal implements TimelineListener {
   AiSignal(this.models);
 
@@ -137,6 +170,10 @@ class AiSignal implements TimelineListener {
   /// RHYTHM_LEN and RHYTHM_STRIDE.
   static const int rhythmSamples = 7500, rhythmStride = 3750;
 
+  /// RATE_LEN: int(round(config.RULES_WINDOW_SEC x fs)), a rate window every
+  /// tick.
+  static const int rateSamples = 10000;
+
   StreamFilter _filter = StreamFilter();
   Float64List _x = Float64List(1 << 16);
   int _xn = 0;
@@ -148,6 +185,18 @@ class AiSignal implements TimelineListener {
   final List<BeatRow> beatRows = [];
   final List<ShockRow> shockRows = [];
   final List<RhythmRow> rhythmRows = [];
+  final List<RateRow> rateRows = [];
+
+  /// The beat check's updates: one for each beat window, then finish()'s
+  /// flush.
+  final List<BeatUpdate> beatChecks = [];
+
+  /// The patient's P wave for the rate engine: set by patch-on (7-4) when it
+  /// learns it, null until then; a new measurement sets it back to null.
+  PWave? pWave;
+
+  /// Made once with the AiSignal, never started again.
+  final BeatTrack _track = BeatTrack();
 
   /// The filtered signal, final samples only, NaN where missing. A view:
   /// read only.
@@ -162,6 +211,7 @@ class AiSignal implements TimelineListener {
     if (_finished) return;
     if (!timeline.stopped) _append(_filter.flush());
     _runTicks();
+    beatChecks.add(_track.flush(filtered));
     _finished = true;
   }
 
@@ -190,7 +240,10 @@ class AiSignal implements TimelineListener {
   }
 
   @override
-  void samplesResumed(bool newMeasurement) => _filter = StreamFilter();
+  void samplesResumed(bool newMeasurement) {
+    _filter = StreamFilter();
+    if (newMeasurement) pWave = null;
+  }
 
   @override
   void checkLeadOff(int first) {
@@ -227,9 +280,14 @@ class AiSignal implements TimelineListener {
     if (e >= beatSamples && (e - beatSamples) % beatStride == 0) {
       _beatWindow(e - beatSamples, e, flags);
     }
+    final rateGap = e >= rateSamples ? noData(flags, e - rateSamples, e) : null;
+    final report = e >= rateSamples && rateGap == null
+        ? analyse(_window(e - rateSamples, e), pWave: pWave)
+        : null;
     if (e >= shockSamples && (e - shockSamples) % shockStride == 0) {
       _shockable(e - shockSamples, e, flags);
     }
+    if (e >= rateSamples) _rate(e - rateSamples, e, flags, report, rateGap);
     if (e >= rhythmSamples && (e - rhythmSamples) % rhythmStride == 0) {
       _rhythm(e - rhythmSamples, e, flags);
     }
@@ -263,6 +321,7 @@ class AiSignal implements TimelineListener {
         margin: null,
         noData: gap,
       ));
+      beatChecks.add(_track.addWindow(_window(0, e), s, false, const []));
       return;
     }
     var beats = <(int, String)>[];
@@ -287,6 +346,11 @@ class AiSignal implements TimelineListener {
       margin: margin,
       noData: null,
     ));
+    beatChecks.add(
+      _track.addWindow(_window(0, e), s, judged.usable, [
+        for (final b in beats) b.$1,
+      ]),
+    );
   }
 
   void _shockable(int s, int e, Int8List flags) {
@@ -326,6 +390,22 @@ class AiSignal implements TimelineListener {
       leadOff: lead,
       mean: mean,
       noData: null,
+    ));
+  }
+
+  /// _rate and _rate_no_data: [report] made by _tick, null when [gap].
+  void _rate(int s, int e, Int8List flags, RateReport? report, GapCause? gap) {
+    final judged = BeatPost.judge(_p5, s, e, line: BeatPost.rhythmLine);
+    rateRows.add((
+      t: e / fs,
+      start: s,
+      end: e,
+      usable: gap == null && judged.usable,
+      leadOff: leadOff(flags, s, e),
+      mean: _orNull(judged.mean),
+      report: report,
+      pWave: pWave != null,
+      noData: gap,
     ));
   }
 
