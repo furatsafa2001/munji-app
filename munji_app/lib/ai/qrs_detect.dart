@@ -405,11 +405,45 @@ final Float64List _ziFlat = Float64List.fromList([
   return (peaks, rejected);
 }
 
-/// qrs_detect._preprocess: bp, the band-pass both ways (sosfiltfilt), and
+/// qrs_detect._preprocess: bp, the band-pass both ways ([bandPass]), and
 /// integ, the squared derivative's moving average over integrationN samples
 /// (np.convolve, 'same'). The derivative d is not kept: only the T-wave
 /// check (off) reads it.
 ({Float64List bp, Float64List integ}) _preprocess(Float64List x) {
+  final n = x.length;
+  final bp = bandPass(x);
+
+  // d[0] = 0, d[i] = bp[i] - bp[i - 1]; its squares.
+  final dd = Float64List(n);
+  for (var i = 1; i < n; i++) {
+    final d = bp[i] - bp[i - 1];
+    dd[i] = d * d;
+  }
+  // np.convolve(d * d, ones(w) / w, 'same'): integ[i] adds dd[k] x (1 / w)
+  // for k from max(0, i - w ~/ 2) to min(n - 1, i + w ~/ 2). numpy adds these
+  // through BLAS, in an order that differs between machines; here in
+  // increasing k, so integ can differ from munji-ai's in its last bit. The
+  // decisions are checked instead (the rate engine's test, its trace).
+  final w = integrationN;
+  final h = w ~/ 2;
+  final each = 1.0 / w;
+  final integ = Float64List(n);
+  for (var i = 0; i < n; i++) {
+    final a = math.max(0, i - h), b = math.min(n - 1, i + h);
+    var sum = 0.0;
+    for (var k = a; k <= b; k++) {
+      sum += dd[k] * each;
+    }
+    integ[i] = sum;
+  }
+  return (bp: bp, integ: integ);
+}
+
+/// The band-pass of qrs_detect._preprocess: scipy.signal.sosfiltfilt(sos, x)
+/// with its defaults, 5 to 18 Hz both ways. beat_check.place_and_floor reads
+/// it too (beat_track.dart). Throws when x is not longer than padLen, as
+/// scipy does.
+Float64List bandPass(Float64List x) {
   final n = x.length;
   if (n <= padLen) {
     throw ArgumentError('x of $n samples: sosfiltfilt needs over $padLen');
@@ -456,32 +490,7 @@ final Float64List _ziFlat = Float64List.fromList([
     }
     e[i] = v;
   }
-  final bp = Float64List.fromList(e.sublist(padLen, padLen + n));
-
-  // d[0] = 0, d[i] = bp[i] - bp[i - 1]; its squares.
-  final dd = Float64List(n);
-  for (var i = 1; i < n; i++) {
-    final d = bp[i] - bp[i - 1];
-    dd[i] = d * d;
-  }
-  // np.convolve(d * d, ones(w) / w, 'same'): integ[i] adds dd[k] x (1 / w)
-  // for k from max(0, i - w ~/ 2) to min(n - 1, i + w ~/ 2). numpy adds these
-  // through BLAS, in an order that differs between machines; here in
-  // increasing k, so integ can differ from munji-ai's in its last bit. The
-  // decisions are checked instead (the rate engine's test, its trace).
-  final w = integrationN;
-  final h = w ~/ 2;
-  final each = 1.0 / w;
-  final integ = Float64List(n);
-  for (var i = 0; i < n; i++) {
-    final a = math.max(0, i - h), b = math.min(n - 1, i + h);
-    var sum = 0.0;
-    for (var k = a; k <= b; k++) {
-      sum += dd[k] * each;
-    }
-    integ[i] = sum;
-  }
-  return (bp: bp, integ: integ);
+  return Float64List.fromList(e.sublist(padLen, padLen + n));
 }
 
 /// scipy.signal.find_peaks(v, distance=distance): the local maxima, a flat
