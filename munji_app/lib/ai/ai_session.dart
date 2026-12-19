@@ -74,8 +74,8 @@ final class AiHealthOut extends AiOutput {
 }
 
 /// The decision layer's report() as JSON text. [kind]: 'periodic' (every
-/// 5 minutes of the wear), 'snapshot' (asked for) or 'final' (the wear's
-/// end).
+/// 5 minutes of the wear), 'snapshot' (asked for), 'final' (the wear's end)
+/// or 'error' (the report of a session that failed, L2b).
 final class AiReportOut extends AiOutput {
   const AiReportOut(this.kind, this.at, this.json);
 
@@ -84,13 +84,51 @@ final class AiReportOut extends AiOutput {
   final String json;
 }
 
-/// The worker's isolate died (ai_worker.dart's AiWorkerClient sends it,
-/// never the session): the last output, then the stream closes. L2b handles
-/// it.
-final class AiWorkerFailed extends AiOutput {
-  const AiWorkerFailed(this.message);
+/// The first output of every session of a worker (L2b), numbered from 1:
+/// every output after it, up to the next one, is that session's. [t] is the
+/// service time (the events' t) of its first event; a session started
+/// after a failure starts at the failure's t. ai_worker.dart makes it,
+/// never the session.
+final class AiSessionStart extends AiOutput {
+  const AiSessionStart(this.session, this.t);
 
+  final int session;
+  final double t;
+}
+
+/// A session failed (L2b): a fault in the app's own software, never a
+/// signal problem. [cause]: 'software_error' (caught in the worker),
+/// 'no_response' (the watchdog) or 'worker_ended' (the isolate ended
+/// without a stop). [t], the failure's service time: the t of the event
+/// that failed ('software_error'), or the t of the last event of the oldest
+/// batch not acked ('no_response', 'worker_ended'). [state], as far as it
+/// can be read: samples, now, nextTick, heldSamples, gaps (the kept gaps'
+/// count); empty when the isolate cannot be read.
+final class AiSessionFailed extends AiOutput {
+  const AiSessionFailed(
+    this.session,
+    this.t,
+    this.cause,
+    this.message,
+    this.stack,
+    this.state,
+  );
+
+  final int session;
+  final double t;
+  final String cause;
   final String message;
+  final String stack;
+  final Map<String, Object?> state;
+}
+
+/// A device notice the worker's client makes (L2b): monitoring_restart or
+/// monitoring_stopped, [t] in service time (the alert's t too).
+final class AiNoticeOut extends AiOutput {
+  const AiNoticeOut(this.alert, this.t);
+
+  final Alert alert;
+  final double t;
 }
 
 /// What an [AiEvent] is: one of the timeline's events.
@@ -255,10 +293,9 @@ class AiSession {
 
   /// The end of the wear: AiSignal.finish(); the new alerts and recording
   /// requests (1 and 2 above); the pending strips whose end has come
-  /// (complete, 3 above), then every other one with what there is (cut at
-  /// the timeline's samples, not complete); the health and report marks (4
-  /// and 5); then an [AiReportOut] 'final'. Events after it are a
-  /// StateError.
+  /// (complete, 3 above), then every other one with what there is
+  /// ([cutStrips]); the health and report marks (4 and 5); then an
+  /// [AiReportOut] 'final'. Events after it are a StateError.
   void stop() {
     _open();
     _stopped = true;
@@ -266,14 +303,25 @@ class AiSession {
     _alerts();
     _requests();
     _readyStrips();
+    cutStrips();
+    _marks();
+    _out(AiReportOut('final', _at, jsonEncode(calls.report())));
+  }
+
+  /// Every pending strip with what there is: cut at the timeline's samples,
+  /// not complete. At stop(), and after a failure (L2b, the worker's best
+  /// effort).
+  void cutStrips() {
     final n = _tl.samples;
     for (final p in _pending) {
       _out(_strip(p.request, p.s0, math.max(p.s0, math.min(p.s1, n)), false));
     }
     _pending.clear();
-    _marks();
-    _out(AiReportOut('final', _at, jsonEncode(calls.report())));
   }
+
+  /// The report of a session that failed (L2b): an [AiReportOut] 'error'.
+  void errorReport() =>
+      _out(AiReportOut('error', _at, jsonEncode(calls.report())));
 
   void _open() {
     if (_stopped) throw StateError('this session has stopped');
