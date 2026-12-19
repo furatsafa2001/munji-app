@@ -25,12 +25,20 @@ typedef TimelineGap = ({int first, int end, GapCause cause});
 ///   the same cause joins it.
 /// - [measurements] holds each measurement's first sample.
 /// - A lead off marks the samples of the second before it off.
+/// - Trimming (L1, the app's own: munji-ai keeps the whole wear):
+///   [trimBefore] forgets the samples before a sample, never backwards, and
+///   the gaps that end by then. Sample numbers stay the wear's own: [raw]
+///   and [flags] are the kept part, from [first]; [flagAt], [flagsOf] and
+///   [anyGap] take sample numbers, and a read before [first] is a
+///   StateError, never a wrong value. The kept part stays where it is in
+///   the arrays; before they grow it moves to their start, and they grow
+///   only if it still does not fit ([capacity]). Never trimmed, the
+///   timeline is the whole wear, as the reference's.
 ///
 /// The signal side (the filter, the gate, the beat model, ShockableNet and
-/// RhythmNet, and mark_lead_off's check that no tick read the samples yet)
-/// is lib/ai/ai_signal.dart, a [TimelineListener]. Not here: the app's
-/// clock (it waits for the engineer's test, stage 2b), and trimming the
-/// wear for live data: the whole wear is kept, as the reference keeps it.
+/// RhythmNet, mark_lead_off's check that no tick read the samples yet, and
+/// what to keep) is lib/ai/ai_signal.dart, a [TimelineListener]. Not here:
+/// the app's clock (it waits for the engineer's test, stage 2b).
 class AiTimeline {
   /// [listener]: told of the timeline's changes as they happen (the
   /// signal side); none, and the timeline runs on its own.
@@ -43,6 +51,8 @@ class AiTimeline {
 
   Float64List _raw = Float64List(1 << 16);
   Int8List _flags = Int8List(1 << 16);
+  int _base = 0; // the sample in _raw[0] and _flags[0]
+  int _first = 0; // the oldest sample kept
   int _n = 0;
   int _now = 0;
   bool _stopped = false;
@@ -62,12 +72,81 @@ class AiTimeline {
   /// The app's time in samples: what it knows reaches here (_now).
   int get now => _now;
 
-  /// Each sample in mV; NaN where missing. A view: read only.
-  Float64List get raw => Float64List.sublistView(_raw, 0, _n);
+  /// The oldest sample kept: 0 until [trimBefore] forgets the start of the
+  /// wear.
+  int get first => _first;
 
-  /// Each sample's flag (NO_DATA): -1 lead not reported, 0 leads on, 1 a
-  /// lead off; missing: [GapCause.code]. A view: read only.
-  Int8List get flags => Int8List.sublistView(_flags, 0, _n);
+  /// The arrays' length in samples (for the tests and the service's health
+  /// report).
+  int get capacity => _raw.length;
+
+  /// Each sample kept in mV, [first, samples): index i is sample first + i
+  /// (with nothing trimmed, the whole wear); NaN where missing. A view: read
+  /// only.
+  Float64List get raw =>
+      Float64List.sublistView(_raw, _first - _base, _n - _base);
+
+  /// Each kept sample's flag (NO_DATA), as [raw]: -1 lead not reported, 0
+  /// leads on, 1 a lead off; missing: [GapCause.code]. A view: read only.
+  Int8List get flags =>
+      Int8List.sublistView(_flags, _first - _base, _n - _base);
+
+  /// The flag of sample [i]; a StateError before [first].
+  int flagAt(int i) {
+    _kept(i);
+    RangeError.checkValueInInterval(i, _first, _n - 1, 'i');
+    return _flags[i - _base];
+  }
+
+  /// The flags of samples [start, end), as a view (read only): index i is
+  /// sample start + i; a StateError when start is before [first].
+  Int8List flagsOf(int start, int end) {
+    _kept(start);
+    RangeError.checkValidRange(start, end, _n);
+    return Int8List.sublistView(_flags, start - _base, end - _base);
+  }
+
+  /// Whether a gap (a run of missing samples) overlaps [start, end). With
+  /// [start] before [first]: true when a kept gap overlaps it, else a
+  /// StateError (a gap forgotten could have).
+  bool anyGap(int start, int end) {
+    if (end <= start) return false;
+    for (var k = _gaps.length - 1; k >= 0; k--) {
+      final g = _gaps[k];
+      if (g.end <= start) break; // the gaps before end earlier still
+      if (g.first < end) return true;
+    }
+    _kept(start);
+    return false;
+  }
+
+  /// Forget the samples before [sample] and the gaps that end at or before
+  /// it. A sample before [first] does nothing (never backwards); one past
+  /// [samples] is an ArgumentError.
+  void trimBefore(int sample) {
+    if (sample > _n) {
+      throw ArgumentError.value(
+        sample,
+        'sample',
+        'past the timeline\'s end ($_n)',
+      );
+    }
+    if (sample <= _first) return;
+    _first = sample;
+    var drop = 0;
+    while (drop < _gaps.length && _gaps[drop].end <= sample) {
+      drop++;
+    }
+    if (drop > 0) _gaps.removeRange(0, drop);
+  }
+
+  void _kept(int sample) {
+    if (sample < _first) {
+      throw StateError(
+        'sample $sample is trimmed: the timeline keeps from sample $_first',
+      );
+    }
+  }
 
   /// Each measurement's first sample.
   List<int> get measurements => List.unmodifiable(_measurements);
@@ -161,12 +240,13 @@ class AiTimeline {
     }
     if (_stopped) _resume();
     _grow(_n + mv.length);
+    final at = _n - _base;
     _flags.fillRange(
-      _n,
-      _n + mv.length,
+      at,
+      at + mv.length,
       leadOff == null ? -1 : (leadOff ? 1 : 0),
     );
-    _raw.setRange(_n, _n + mv.length, mv);
+    _raw.setRange(at, at + mv.length, mv);
     _n += mv.length;
     _now = _n;
     listener?.samplesCame(mv);
@@ -184,8 +264,9 @@ class AiTimeline {
     if (n <= 0) return;
     final first = _n;
     _grow(_n + n);
-    _flags.fillRange(_n, _n + n, cause.code);
-    _raw.fillRange(_n, _n + n, double.nan);
+    final at = _n - _base;
+    _flags.fillRange(at, at + n, cause.code);
+    _raw.fillRange(at, at + n, double.nan);
     _n += n;
     _now = math.max(_now, _n);
     final last = _gaps.isEmpty ? null : _gaps.last;
@@ -201,7 +282,9 @@ class AiTimeline {
     final hi = _n;
     final lo = math.max(0, hi - n);
     listener?.checkLeadOff(lo);
-    for (var i = lo; i < hi; i++) {
+    // AiSignal's check throws first; this guards a timeline used alone
+    _kept(lo);
+    for (var i = lo - _base; i < hi - _base; i++) {
       if (_flags[i] < 2) _flags[i] = 1;
     }
   }
@@ -212,11 +295,20 @@ class AiTimeline {
     _stopped = _pendingNew = false;
   }
 
+  /// Room up to sample [need]: the kept part moves to the arrays' start
+  /// first, and they grow only if it still does not fit.
   void _grow(int need) {
-    if (need <= _raw.length) return;
-    final size = math.max(need, 2 * _raw.length);
-    _raw = Float64List(size)..setRange(0, _n, _raw);
-    _flags = Int8List(size)..setRange(0, _n, _flags);
+    if (need - _base <= _raw.length) return;
+    final kept = _n - _first;
+    if (_first > _base) {
+      _raw.setRange(0, kept, _raw, _first - _base);
+      _flags.setRange(0, kept, _flags, _first - _base);
+      _base = _first;
+      if (need - _base <= _raw.length) return;
+    }
+    final size = math.max(need - _base, 2 * _raw.length);
+    _raw = Float64List(size)..setRange(0, kept, _raw);
+    _flags = Int8List(size)..setRange(0, kept, _flags);
   }
 }
 

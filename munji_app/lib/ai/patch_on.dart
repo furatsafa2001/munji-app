@@ -199,6 +199,15 @@ class PatchOnSearch {
   /// Still searching.
   bool get searching => _searching;
 
+  /// The samples the next search reads, [start, end) on the timeline (L1);
+  /// null when it no longer searches.
+  ({int start, int end})? get nextSearch => _searching
+      ? (
+          start: _seg0,
+          end: _seg0 + math.min(tileLen + _tile * tileStep, searchEnd),
+        )
+      : null;
+
   /// _resume in the same measurement: the samples came back at [start]
   /// after a gap; a search not over starts again from there.
   void resumeAt(int start) {
@@ -208,26 +217,34 @@ class PatchOnSearch {
     }
   }
 
-  /// _patch_on at tick [e]: [x] the filtered signal so far (at least e
-  /// samples), [missing] whether a sample of [start, end) is missing,
-  /// [pWideOf] the wide baseline's P(wide) of a wide template. What it
-  /// found, or null.
+  /// _patch_on at tick [e]: [x] the filtered signal so far (up to at least
+  /// sample e), its first sample sample [xStart]; [missing] whether a
+  /// sample of [start, end) is missing, [pWideOf] the wide baseline's
+  /// P(wide) of a wide template. What it found, or null. A search that
+  /// would read a sample before [xStart]: a StateError.
   PatchOnFound? tick(
     int e,
     Float64List x,
     bool Function(int start, int end) missing,
-    double Function(Float64List wide) pWideOf,
-  ) {
+    double Function(Float64List wide) pWideOf, {
+    int xStart = 0,
+  }) {
     if (!_searching) return null;
     final span = math.min(tileLen + _tile * tileStep, searchEnd);
     final end = _seg0 + span;
     if (end > e || missing(_seg0, end)) return null;
+    if (_seg0 < xStart) {
+      throw StateError(
+        'patch-on reads sample $_seg0, before the signal kept (from '
+        'sample $xStart)',
+      );
+    }
     _tile++;
     final last = span >= searchEnd;
     final blocked = last
         ? const <(double, double)>[]
         : [(span / fs - edgeSec, double.infinity)];
-    final seg = Float64List.sublistView(x, _seg0, end);
+    final seg = Float64List.sublistView(x, _seg0 - xStart, end - xStart);
     final r = templatesFromSignal(seg, fs, blocked);
     searches++;
     searchedTo = end / fs;

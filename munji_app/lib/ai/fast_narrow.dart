@@ -399,6 +399,11 @@ class FastNarrowTracker {
 
   int get _tsLength => _tsT.length - _tsHead;
 
+  /// The first report still waiting to be decided: its t, in the tracker's
+  /// time; null when none waits (L1: AiSignal keeps the rate windows from
+  /// there on).
+  double? get oldestPendingReport => _report.isEmpty ? null : _report.first.t;
+
   // ------------------------------------------------------------------ input
 
   /// Add samples; return the events they complete.
