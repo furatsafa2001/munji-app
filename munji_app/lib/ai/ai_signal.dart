@@ -3,15 +3,17 @@ import 'dart:typed_data';
 
 import '../services/device_config.dart';
 import 'ai_timeline.dart';
+import 'beat_match.dart' as bm show Template;
 import 'beat_track.dart';
 import 'beat_windows.dart';
 import 'decision_layer.dart';
+import 'fast_narrow.dart';
 import 'gate_frames.dart';
 import 'p_wave.dart';
-import 'packet_stream.dart';
+import 'packet_stream.dart' hide pyRound;
 import 'patch_on.dart';
 import 'rate_engine.dart' show analyse;
-import 'rate_rules.dart' show BeatUpdate, RateReport;
+import 'rate_rules.dart' show BeatUpdate, RateReport, pyRound;
 import 'stream_filter.dart';
 import 'template_comparator.dart' show TemplateComparator;
 import 'wide_baseline.dart' show WideBaseline;
@@ -121,13 +123,36 @@ typedef ComparatorRow = ({
   GapCause? noData,
 });
 
+/// One "alert" or "report" event of the SVT tracker (app_reference.py's
+/// fast_narrow trace, and what on_fast_narrow gets): its time on the
+/// timeline (seconds), its kind, the gate's verdict and the lead status of
+/// the rate window ending then, and the event itself with its t moved to
+/// the timeline (for the calls stage).
+typedef FastNarrowRow = ({
+  double t,
+  String kind,
+  bool usable,
+  bool? leadOff,
+  FastNarrowEvent event,
+});
+
+/// One SVT tracker AiSignal made, in order: its first sample on the
+/// timeline, whether it was given the template, and its trace
+/// (FastNarrowTracker's, times from [start]) when AiSignal was made with
+/// traceFastNarrow, else null.
+typedef FastNarrowRun = ({
+  int start,
+  bool given,
+  List<Map<String, Object?>>? trace,
+});
+
 /// The signal side of munji-ai's reference on the AI path's timeline:
 /// munji_ai/inference/app_reference.py AppReference (push, stop, missing,
 /// _resume, finish, _run_ticks, _tick, _gate_blocks, _usable, _lead_off,
 /// _no_data, _beat_window, _beat_window_no_data, _comparator, _shockable,
-/// _rate, _rate_no_data, _rhythm, _trim), section "Gaps and new
-/// measurements". It listens to its [timeline] and works as the samples
-/// come.
+/// _rate, _rate_no_data, _fast_narrow_events, _rhythm, _trim), section
+/// "Gaps and new measurements". It listens to its [timeline] and works as
+/// the samples come.
 ///
 /// - The filter: the samples go through a [StreamFilter] as they come. When
 ///   they stop, it is flushed (its last samples are final then); missing
@@ -139,12 +164,12 @@ typedef ComparatorRow = ({
 ///   measurement: a new session starts from a new AiSignal.
 /// - Each tick, in order: the gate's new 5 s blocks, the patch-on search,
 ///   the beat window (20 s every 10 s, with the comparator), the rate
-///   engine's report (40 s,
-///   every tick), ShockableNet (5 s every 2.5 s), the rate row, RhythmNet
-///   (30 s every 15 s); the report comes before ShockableNet as the
-///   reference hands it on with it. A block or window with a sample
-///   missing runs no model and no rate engine: its row says why
-///   ([GapCause]: patch first, then bluetooth, then intended).
+///   engine's report (40 s, every tick), ShockableNet (5 s every 2.5 s),
+///   the rate row, the SVT tracker, RhythmNet (30 s every 15 s); the report
+///   comes before ShockableNet as the reference hands it on with it. A
+///   block or window with a sample missing runs no model and no rate
+///   engine: its row says why ([GapCause]: patch first, then bluetooth,
+///   then intended).
 /// - Patch-on (7-4, _patch_on): [patchOn], a [PatchOnSearch] at each tick
 ///   on the filtered signal of the measurement so far, until it finds the
 ///   patient's template. Then [pWave] and [tplWide] are set, and the record
@@ -184,21 +209,42 @@ typedef ComparatorRow = ({
 /// - lead_off: of the samples of the window that came, true when one was
 ///   taken with a lead off, false when all were taken with the leads on,
 ///   null otherwise (none came, or the lead was not reported).
-/// - No model ever gets a value that is not a number (G6 in munji-ai): a
-///   StateError if one would.
+/// - The SVT tracker (7-7b, fast_narrow.dart FastNarrowTracker): one at a
+///   time, pushed the filtered samples from where it started up to each
+///   tick, after the rate row (while the samples have not stopped). When
+///   the samples stop, it gets the rest and finishes; when they come back,
+///   a new one starts at the first tick at or after them, given the old
+///   one's template in the same measurement, none in a new one (the
+///   template update is off, config.TEMPLATE_UPDATE). finish() gives it
+///   the rest and finishes it unless the samples had stopped (7-7b.0: a
+///   wear that ends in a gap gives it nothing more). Its events, their
+///   times moved to the timeline (_fast_narrow_events): a "template" event
+///   sets the measurement's [PatchOnSearch.trackerTemplate] and goes
+///   nowhere else; each "alert" and "report" event is a [fastNarrowRows]
+///   row with the gate's verdict and the lead status of the rate window
+///   ending at its time. [fastNarrowRuns]: each tracker made, with its trace
+///   when asked for (traceFastNarrow).
+/// - No model ever gets a value that is not a number (G6 in munji-ai), nor
+///   the SVT tracker: a StateError if one would.
 /// - The timeline's mark_lead_off check: samples a tick has read already
 ///   cannot be marked (a StateError), as app_reference.py.
 ///
 /// Not here: the calls to the decision layer (patch-on's on_patch_template
-/// and set_baseline, on_rate, on_beat_check and on_template_beats come with
-/// the calls stage), the SVT tracker's template, the SVT tracker and the
-/// decision layer; the app's clock (it waits for the engineer's test, stage
-/// 2b); trimming the wear for live data: the whole wear is kept, as the
-/// reference keeps it (only the comparator's beats are trimmed, _trim).
+/// and set_baseline, on_rate, on_beat_check, on_template_beats and
+/// on_fast_narrow come with the calls stage) and the decision layer; the
+/// app's clock (it waits for the engineer's test, stage 2b); trimming the
+/// wear for live data: the whole wear is kept, as the reference keeps it
+/// (only the comparator's beats are trimmed, _trim).
 class AiSignal implements TimelineListener {
-  AiSignal(this.models);
+  /// [traceFastNarrow]: give each SVT tracker a trace ([fastNarrowRuns]).
+  AiSignal(this.models, {this.traceFastNarrow = false}) {
+    _newTracker(0, null);
+  }
 
   final AiModels models;
+
+  /// Each SVT tracker gets a trace (FastNarrowTracker's trace).
+  final bool traceFastNarrow;
 
   /// The Bluetooth timeline this signal side listens to.
   late final AiTimeline timeline = AiTimeline(listener: this);
@@ -251,6 +297,12 @@ class AiSignal implements TimelineListener {
   final List<RateRow> rateRows = [];
   final List<ComparatorRow> comparatorRows = [];
 
+  /// The SVT tracker's alert and report events, in order.
+  final List<FastNarrowRow> fastNarrowRows = [];
+
+  /// Each SVT tracker made, in order.
+  final List<FastNarrowRun> fastNarrowRuns = [];
+
   /// The beat check's updates: one for each beat window, then finish()'s
   /// flush.
   final List<BeatUpdate> beatChecks = [];
@@ -281,6 +333,13 @@ class AiSignal implements TimelineListener {
   bool _firstRate = true;
   final Map<int, (double, bool)> _cmp = {};
 
+  // the SVT tracker (_tracker, _fn_start, _fn_pushed) and each rate
+  // window's (usable, lead_off) by its end (_rate_win)
+  late FastNarrowTracker _tracker;
+  int _fnStart = 0;
+  int _fnPushed = 0;
+  final Map<int, (bool, bool?)> _rateWin = {};
+
   /// The filtered signal, final samples only, NaN where missing. A view:
   /// read only.
   Float64List get filtered => Float64List.sublistView(_x, 0, _xn);
@@ -294,6 +353,8 @@ class AiSignal implements TimelineListener {
     if (_finished) return;
     if (!timeline.stopped) _append(_filter.flush());
     _runTicks();
+    // stopped: the tracker ended at the gap (samplesStopped), none came since
+    if (!timeline.stopped) _endTracker();
     beatChecks.add(_track.flush(filtered));
     _finished = true;
   }
@@ -311,7 +372,8 @@ class AiSignal implements TimelineListener {
   @override
   void samplesStopped() {
     _append(_filter.flush());
-    _runTicks();
+    _runTicks(); // timeline.stopped is true already: they push nothing
+    _endTracker();
   }
 
   @override
@@ -325,11 +387,19 @@ class AiSignal implements TimelineListener {
   @override
   void samplesResumed(bool newMeasurement) {
     _filter = StreamFilter();
+    final start = timeline.samples; // the timeline adds the measurement after
+    // a new SVT tracker from the first tick at or after start (Python's
+    // -(-start // TICK) * TICK), given the old one's template in the same
+    // measurement; the updater_state branch is not here (the template
+    // update is off, config.TEMPLATE_UPDATE)
+    _newTracker(
+      (start + tick - 1) ~/ tick * tick,
+      newMeasurement ? null : _tracker.template,
+    );
     _stream.clear();
     _lastPeak = null;
     _firstRate = true;
     _cmp.clear();
-    final start = timeline.samples; // the timeline adds the measurement after
     if (newMeasurement) {
       patchOns.add(patchOn);
       patchOn = PatchOnSearch(
@@ -387,6 +457,9 @@ class AiSignal implements TimelineListener {
       _shockable(e - shockSamples, e, flags);
     }
     if (e >= rateSamples) _rate(e - rateSamples, e, flags, report, rateGap);
+    if (!timeline.stopped && e > _fnPushed) {
+      _fastNarrowEvents(_pushTracker(e));
+    }
     if (e >= rhythmSamples && (e - rhythmSamples) % rhythmStride == 0) {
       _rhythm(e - rhythmSamples, e, flags);
     }
@@ -519,18 +592,88 @@ class AiSignal implements TimelineListener {
   /// _rate and _rate_no_data: [report] made by _tick, null when [gap].
   void _rate(int s, int e, Int8List flags, RateReport? report, GapCause? gap) {
     final judged = BeatPost.judge(_p5, s, e, line: BeatPost.rhythmLine);
+    final usable = gap == null && judged.usable;
+    final lead = leadOff(flags, s, e);
+    _rateWin[e] = (usable, lead);
     rateRows.add((
       t: e / fs,
       start: s,
       end: e,
-      usable: gap == null && judged.usable,
-      leadOff: leadOff(flags, s, e),
+      usable: usable,
+      leadOff: lead,
       mean: _orNull(judged.mean),
       report: report,
       pWave: pWave != null,
       noData: gap,
     ));
     if (report != null) _addPeaks(s, e, report.peaks);
+  }
+
+  // ------------------------------------------------------- the SVT tracker
+  /// A new SVT tracker from [start] (a tick), given [template] or none.
+  void _newTracker(int start, bm.Template? template) {
+    final trace = traceFastNarrow ? <Map<String, Object?>>[] : null;
+    _tracker = FastNarrowTracker(
+      fs: fs,
+      step: rulesStrideSec,
+      template: template,
+      trace: trace,
+    );
+    _fnStart = _fnPushed = start;
+    fastNarrowRuns.add((start: start, given: template != null, trace: trace));
+  }
+
+  /// The tracker gets x[_fnPushed:to] (none when to is not past it, as
+  /// Python's slice), checked finite (G6); its events.
+  List<FastNarrowEvent> _pushTracker(int to) {
+    final events = <FastNarrowEvent>[];
+    if (to > _fnPushed) {
+      final part = _window(_fnPushed, to);
+      _finite(part, 'the SVT tracker');
+      events.addAll(_tracker.push(part));
+    }
+    _fnPushed = to;
+    return events;
+  }
+
+  /// stop and finish: the tracker gets the rest of the filtered signal and
+  /// finishes.
+  void _endTracker() {
+    final events = _pushTracker(_xn)..addAll(_tracker.finish());
+    _fastNarrowEvents(events);
+  }
+
+  /// _fast_narrow_events, up to the decision layer's call: each event's t
+  /// moved to the timeline; a "template" event sets the measurement's
+  /// tracker template, an "alert" or "report" event is a row with the rate
+  /// window ending at its time (a StateError if there is none).
+  void _fastNarrowEvents(List<FastNarrowEvent> events) {
+    final off = _fnStart / fs;
+    for (final ev in events) {
+      final e = off == 0 ? ev : FastNarrowEvent(ev.kind, ev.t + off, ev.info);
+      if (e.kind == 'template') {
+        final tpl = e.info['template'] as bm.Template;
+        patchOn.trackerTemplate = (
+          start: tpl.start + off,
+          end: tpl.end + off,
+          t: e.t,
+        );
+        continue;
+      }
+      final w = _rateWin[pyRound(e.t * fs)];
+      if (w == null) {
+        throw StateError(
+          'no rate window ends at ${e.t} s for the SVT tracker\'s ${e.kind}',
+        );
+      }
+      fastNarrowRows.add((
+        t: e.t,
+        kind: e.kind,
+        usable: w.$1,
+        leadOff: w.$2,
+        event: e,
+      ));
+    }
   }
 
   /// _rate's part for the comparator: the report's beats ([RateReport.peaks],

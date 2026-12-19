@@ -16,7 +16,7 @@ import 'golden_v2_suite.dart';
 ///
 /// then, in munji-ai with its .venv active (-B: no .pyc written there):
 ///
-///   python -B -m munji_ai.export.app_golden_v2 --check APP/build/ai_port/port_v2.json --stages decoded filter gate beat shockable rhythm
+///   python -B -m munji_ai.export.app_golden_v2 --check APP/build/ai_port/port_v2.json --stages decoded filter gate patch_on beat shockable fast_narrow rhythm
 ///
 /// (APP: this app's folder, munji_app.)
 ///
@@ -30,10 +30,22 @@ import 'golden_v2_suite.dart';
 ///                  fed ([t, kind]), to check against munji-ai's event_list
 ///                  (not written without it)
 ///
-/// Stages so far: decoded, filter, gate, beat, shockable, rhythm. A block or
-/// window with a sample missing runs no model and gives a no_data row.
+/// Stages so far: decoded, filter, gate, patch_on (tracker_template
+/// included, 7-7b), beat, comparator, shockable, fast_narrow (the SVT
+/// tracker's alert and report events, 7-7b), rhythm. A block or window with
+/// a sample missing runs no model and gives a no_data row.
 /// Also here: munji-ai's tests/test_ble_stream.py, check by check, on the
 /// app's PacketStream, and mark_lead_off's check on AiSignal.
+///
+/// Expected (19 December 2026, 7-7b, written before the first run): every
+/// case as before; tracker_template in the patch_on records (28 of 31);
+/// the fast_narrow stage the golden's, 3 rows (synthetic/svt alert and
+/// report at 170.0, synthetic/svt_jitter report at 177.5); the checker
+/// line above gives the reference's answers on the stages it checks.
+/// Result (19 December 2026, munji_ai 4da96f1, a macOS computer): every
+/// case passed; patch_on 31 records, 28 with tracker_template; fast_narrow
+/// 3 rows (synthetic/svt 2, synthetic/svt_jitter 1), the golden's; the
+/// checker line: 26 of 26 "same" on 8 of 14 stages (PARTIAL). As expected.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the models
   goldenV2Tests(GoldenV2Files.fromEnvironment(Platform.environment));

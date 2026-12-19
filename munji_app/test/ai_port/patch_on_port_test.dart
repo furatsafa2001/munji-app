@@ -78,6 +78,22 @@ import 'patch_on_check.dart';
 ///   D. This file alone: the 40 s search 1 to 66 ms (median 17); the
 ///      longest, cinc/a142s to 268 s, 10 ms.
 ///   E. As described.
+///
+/// 7-7b: the SVT tracker runs in AiSignal, so C's version 2 records have
+/// tracker_template, compared as every other key (withoutTracker is gone),
+/// and C's correlations include the tracker's (beat_match.match calls
+/// bestCorrEach).
+/// Expected (19 December 2026, written before the first run; the task
+/// file's, 7-7b): A, B, D and E as before; C: 31 records the golden's, 28
+/// of them with tracker_template (none in cinc/a142s, cinc/a103l and
+/// cinc/t106s); every correlation still 1e-9 or more from 0.90 and from
+/// the next shift.
+/// Result (19 December 2026, munji_ai 4da96f1, a macOS computer, the whole
+/// flutter test run): A, B, D and E as before (A 17 of 17, B 3 of 3). C:
+/// 31 records the golden's, tracker_template included, 28 with it; the
+/// version 2 correlations 5,734 (4,120 before, the tracker's now in), the
+/// nearest still 5.165e-4 from 0.90, the smallest gap between shifts
+/// 3.659e-5; A's and B's as before. None under 1e-9. As expected.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final env = Platform.environment;
@@ -233,7 +249,7 @@ void main() {
   test('C. the version 2 cases through AiSignal (correlations, times)', () {
     watching('version 2');
     final v2 = jsonDecode(v2File.readAsStringSync()) as Map<String, dynamic>;
-    var records = 0;
+    var records = 0, withTracker = 0;
     for (final c in (v2['cases'] as List).cast<Map<String, dynamic>>()) {
       final input = c['input'] as Map<String, dynamic>;
       final sig = AiSignal(standInModels);
@@ -250,11 +266,14 @@ void main() {
         for (final p in [...sig.patchOns, sig.patchOn]) p,
       ];
       records += got.length;
+      for (final p in got) {
+        if (p.trackerTemplate != null) withTracker++;
+      }
       final want = [
-        for (final r in (c['expected'] as Map)['patch_on'] as List)
-          withoutTracker(r as Map),
+        for (final r in (c['expected'] as Map)['patch_on'] as List) r as Map,
       ];
       // with the stand-in wide baseline, every key but p_wide and wide
+      // (tracker_template too: the SVT tracker reads no model, 7-7b)
       final mine = [
         for (final p in got)
           {
@@ -276,8 +295,12 @@ void main() {
       );
     }
     // ignore: avoid_print
-    print('C. version 2: $records patch-on records in the 26 cases');
+    print(
+      'C. version 2: $records patch-on records in the 26 cases, '
+      '$withTracker with tracker_template',
+    );
     expect(records, 31);
+    expect(withTracker, 28);
   });
 
   test('C. the correlations (A, B and version 2) and D. the times', () {
