@@ -15,6 +15,33 @@ import 'link_counter.dart';
 // packets); re-exported so every file that imports this one still sees it.
 export 'ecg_packet.dart' show EcgPacket;
 
+/// One taker of the patch's Bluetooth events (L3): each is told of them
+/// where the bench is ([RealMunjiDeviceService.bench]), with the same
+/// values, in the same order. The AI service is one (ai_service.dart).
+abstract interface class BleEventSink {
+  /// One notification on the ECG characteristic, as it came.
+  void packet(List<int> bytes);
+
+  /// The patch's status byte.
+  void status(int byte);
+
+  /// The LEAD characteristic's byte.
+  void lead(int byte);
+
+  /// The link is up.
+  void connected();
+
+  /// The link went down.
+  void disconnected();
+}
+
+/// Where the patch's Bluetooth events come from (L3): the real service,
+/// or a test's fake.
+abstract interface class BleEventSource {
+  void addSink(BleEventSink sink);
+  void removeSink(BleEventSink sink);
+}
+
 /// Which electrodes have lost skin contact. See [DeviceConfig] for the bits.
 class LeadStatus {
   const LeadStatus({
@@ -60,9 +87,27 @@ class HeartReading {
 }
 
 /// Talks to the real Munji device over BLE.
-class RealMunjiDeviceService implements MunjiDeviceService {
+class RealMunjiDeviceService implements MunjiDeviceService, BleEventSource {
   RealMunjiDeviceService() {
     _watchAdapter();
+  }
+
+  final List<BleEventSink> _sinks = [];
+
+  @override
+  void addSink(BleEventSink sink) {
+    if (!_sinks.contains(sink)) _sinks.add(sink);
+  }
+
+  @override
+  void removeSink(BleEventSink sink) => _sinks.remove(sink);
+
+  /// Each sink told of one event (a copy of the list: a sink may remove
+  /// itself).
+  void _toSinks(void Function(BleEventSink sink) event) {
+    for (final sink in List.of(_sinks)) {
+      event(sink);
+    }
   }
 
   DeviceState _state = const DeviceState(phase: DevicePhase.idle);
@@ -169,6 +214,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
     if (v.isEmpty) return;
     _linkCounter.status(v.first);
     bench?.status(v.first);
+    _toSinks((s) => s.status(v.first));
     final f = v.first;
     final charging = (f & 0x01) != 0;
     final full = (f & 0x02) != 0;
@@ -485,6 +531,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
       // first packet, the bench does.
       _linkCounter.connected();
       bench?.connected();
+      _toSinks((s) => s.connected());
 
       await _connSub?.cancel();
       _connSub = device.connectionState.listen((s) {
@@ -493,6 +540,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
           _connectedAt = null;
           _linkCounter.disconnected();
           bench?.disconnected();
+          _toSinks((s) => s.disconnected());
           _emit(_state.copyWith(phase: DevicePhase.reconnecting));
           Future.delayed(const Duration(seconds: 3), () {
             if (_state.phase == DevicePhase.reconnecting) connect();
@@ -616,6 +664,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
     }
 
     bench?.packet(bytes);
+    _toSinks((s) => s.packet(bytes));
   }
 
   /// Electrode contact. Byte 0 carries the flags; 1 means detached.
@@ -632,6 +681,7 @@ class RealMunjiDeviceService implements MunjiDeviceService {
     if (changed) debugPrint('[ble] leads attached: ${status.allAttached}');
     _linkCounter.lead(bytes.first);
     bench?.lead(bytes.first);
+    _toSinks((s) => s.lead(bytes.first));
   }
 
   /// One beat: BPM x 10, RR ms, RMSSD x 10, all uint16 little-endian.

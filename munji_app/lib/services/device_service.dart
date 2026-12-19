@@ -1,7 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
+import 'ai_service.dart';
 import 'device_registry.dart';
 import 'hourly_recorder.dart';
+import 'real_device_service.dart' show RealMunjiDeviceService;
 
 /// MUNJI device connection.
 ///
@@ -295,6 +299,45 @@ class MunjiDevice {
   /// Writes the hourly summaries that reports are built from.
   static HourlyRecorder get hourly =>
       _hourly ??= HourlyRecorder(service: instance, registry: registry);
+
+  static AiService? _ai;
+  static Future<void>? _aiStart;
+  static Future<void>? _aiStop;
+
+  /// The AI on the patch (L3) while monitoring runs, or null: not started,
+  /// not the real patch, or it failed to start.
+  static AiService? get ai => _ai;
+
+  /// Starts the AI with monitoring: a signed-in patient with a paired
+  /// patch, on the real patch only ([RealMunjiDeviceService]). A second
+  /// start does nothing until [stopAi]. If it fails to start (a model that
+  /// does not build), it is logged and monitoring goes on without the AI.
+  static Future<void> startAi() {
+    final device = _instance;
+    if (device is! RealMunjiDeviceService) return Future.value();
+    return _aiStart ??= () async {
+      await _aiStop; // the last one's stop first
+      try {
+        _ai = await AiService.start(device);
+      } catch (e) {
+        debugPrint('[ai] the AI did not start, monitoring goes on: $e');
+      }
+    }();
+  }
+
+  /// Stops the AI where monitoring stops (sign-out, a forgotten device): its
+  /// final report, then the worker ends. Nothing when it is not running.
+  static Future<void> stopAi() {
+    final start = _aiStart;
+    if (start == null) return _aiStop ?? Future.value();
+    _aiStart = null;
+    return _aiStop = () async {
+      await start;
+      final ai = _ai;
+      _ai = null;
+      await ai?.stop();
+    }();
+  }
 
   /// Swap in the real BLE implementation here once the firmware exists.
   static void use(MunjiDeviceService service) {

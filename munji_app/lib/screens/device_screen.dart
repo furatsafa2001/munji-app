@@ -445,6 +445,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
       await MunjiDevice.registry.markUnpaired();
       await _service.forget();
       await BackgroundMonitor.stop();
+      await MunjiDevice.stopAi();
     }
   }
 }

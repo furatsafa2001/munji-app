@@ -398,6 +398,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
     MunjiDevice.hourly.stop();
     MunjiDevice.registry.stop();
     await BackgroundMonitor.stop();
+    await MunjiDevice.stopAi();
     try {
       await widget.service.deleteAccount(_password.text);
       try {
@@ -409,7 +410,10 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
       if (widget.isPatient) {
         MunjiDevice.registry.start();
         MunjiDevice.hourly.start();
-        if (MunjiDevice.registry.isPaired) BackgroundMonitor.start(isArabic: ar);
+        if (MunjiDevice.registry.isPaired) {
+          BackgroundMonitor.start(isArabic: ar);
+          MunjiDevice.startAi();
+        }
       }
       if (mounted) {
         setState(() {

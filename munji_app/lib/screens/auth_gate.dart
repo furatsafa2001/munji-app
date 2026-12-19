@@ -156,8 +156,10 @@ class _AuthGateState extends State<AuthGate> {
         // Screen-off monitoring, once there is a patch to monitor.
         if (isPatient && paired) {
           BackgroundMonitor.start(isArabic: isArabic);
+          MunjiDevice.startAi();
         } else {
           BackgroundMonitor.stop();
+          MunjiDevice.stopAi();
         }
 
         // Only a patient's phone reports device status. start() is a no-op

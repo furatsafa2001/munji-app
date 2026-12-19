@@ -72,6 +72,16 @@ class AiTimeline {
   /// The app's time in samples: what it knows reaches here (_now).
   int get now => _now;
 
+  /// The service time (the events' t) of [sample] (L3), read from the last
+  /// packet: its t plus the samples since its last one at 250 Hz. null
+  /// before the first packet.
+  double? tOf(int sample) {
+    final tLast = _tLast;
+    return tLast == null
+        ? null
+        : tLast + (sample - _nLast) / DeviceConfig.sampleRateHz;
+  }
+
   /// The oldest sample kept: 0 until [trimBefore] forgets the start of the
   /// wear.
   int get first => _first;

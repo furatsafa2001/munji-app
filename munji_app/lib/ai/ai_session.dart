@@ -18,10 +18,18 @@ sealed class AiOutput {
 /// A new alert of the decision layer, with the app's time of the call that
 /// sent it (AiCalls' at, the session's seconds).
 final class AiAlertOut extends AiOutput {
-  const AiAlertOut(this.alert, this.at);
+  const AiAlertOut(this.alert, this.at, {this.serviceT});
 
   final Alert alert;
   final double at;
+
+  /// The service time (the events' t, L3) when the alert was made:
+  /// AiTimeline.tOf of the timeline's now then, so the t of the event that
+  /// made it, to one sample (in a packet event, now is the packet's last
+  /// sample; in a clock event, now comes from that t). Not of [at]: the
+  /// filter's at can be up to a packet before now (the project owner's
+  /// decision, L3). null before the first packet.
+  final double? serviceT;
 }
 
 /// The ECG of one recording request: the patch's own signal, as the
@@ -35,12 +43,17 @@ final class AiStripOut extends AiOutput {
     this.flags, {
     required this.firstSample,
     required this.complete,
+    this.serviceT,
   });
 
   final RecordingRequest request;
 
   /// The timeline's sample of [mv]'s first value.
   final int firstSample;
+
+  /// The service time (L3) of [firstSample]: AiTimeline.tOf. null before
+  /// the first packet.
+  final double? serviceT;
 
   /// A copy: the session's arrays are not shared.
   final Float64List mv;
@@ -61,10 +74,15 @@ final class AiHealthOut extends AiOutput {
     this.nextTick,
     this.heldSamples,
     this.capacity,
-    this.counts,
-  );
+    this.counts, {
+    this.serviceT,
+  });
 
   final double at;
+
+  /// The service time (L3) of the timeline's now: AiTimeline.tOf. null
+  /// before the first packet.
+  final double? serviceT;
   final int samples;
   final int now;
   final int nextTick;
@@ -77,11 +95,15 @@ final class AiHealthOut extends AiOutput {
 /// 5 minutes of the wear), 'snapshot' (asked for), 'final' (the wear's end)
 /// or 'error' (the report of a session that failed, L2b).
 final class AiReportOut extends AiOutput {
-  const AiReportOut(this.kind, this.at, this.json);
+  const AiReportOut(this.kind, this.at, this.json, {this.serviceT});
 
   final String kind;
   final double at;
   final String json;
+
+  /// The service time (L3) of the timeline's now: AiTimeline.tOf. null
+  /// before the first packet.
+  final double? serviceT;
 }
 
 /// The first output of every session of a worker (L2b), numbered from 1:
@@ -196,14 +218,15 @@ final class AiEvent {
 /// 5. while they reach the next report mark (75,000, then every 75,000: 5
 ///    minutes), an [AiReportOut] 'periodic' with jsonEncode(report()).
 ///
-/// at is the timeline's now in seconds (the session's own: mapping them to
-/// the clock is L3's). Errors are not caught here (L2b).
+/// at is the timeline's now in seconds (the session's own). serviceT (L3)
+/// maps an output to the service's clock (the events' t), from the last
+/// packet (AiTimeline.tOf). Errors are not caught here (L2b).
 class AiSession {
   /// [models]: as [AiSignal] runs them. [out]: each output, in order.
   AiSession(AiModels models, void Function(AiOutput) out) : _out = out {
     calls = AiCalls(
       keepCalls: false,
-      onAlert: (a) => _out(AiAlertOut(a.alert, a.at)),
+      onAlert: (a) => _out(AiAlertOut(a.alert, a.at, serviceT: _serviceT)),
       onRecording: _pend,
     );
     signal = AiSignal(
@@ -297,8 +320,7 @@ class AiSession {
 
   /// A report now ('snapshot'): L3 asks for one when the app goes to the
   /// background.
-  void snapshot() =>
-      _out(AiReportOut('snapshot', _at, jsonEncode(calls.report())));
+  void snapshot() => _out(_report('snapshot'));
 
   /// The end of the wear: AiSignal.finish() (its alerts and requests as in
   /// 1 and 2 above); [cutStrips]; the health and report marks (4 and 5);
@@ -309,7 +331,7 @@ class AiSession {
     signal.finish();
     cutStrips();
     _marks();
-    _out(AiReportOut('final', _at, jsonEncode(calls.report())));
+    _out(_report('final'));
   }
 
   /// The strips still pending. First, best effort, the requests the
@@ -331,8 +353,7 @@ class AiSession {
   }
 
   /// The report of a session that failed (L2b): an [AiReportOut] 'error'.
-  void errorReport() =>
-      _out(AiReportOut('error', _at, jsonEncode(calls.report())));
+  void errorReport() => _out(_report('error'));
 
   void _open() {
     if (_stopped) throw StateError('this session has stopped');
@@ -370,8 +391,15 @@ class AiSession {
       n == 0 ? Int8List(0) : Int8List.fromList(_tl.flagsOf(s0, s1)),
       firstSample: s0,
       complete: complete,
+      serviceT: _tl.tOf(s0),
     );
   }
+
+  /// The service time (L3) of the timeline's now.
+  double? get _serviceT => _tl.tOf(_tl.now);
+
+  AiReportOut _report(String kind) =>
+      AiReportOut(kind, _at, jsonEncode(calls.report()), serviceT: _serviceT);
 
   void _marks() {
     final n = _tl.samples;
@@ -385,12 +413,13 @@ class AiSession {
           signal.heldSamples,
           signal.capacity,
           Map.of(_tl.stream.counts),
+          serviceT: _serviceT,
         ),
       );
       _nextHealth += healthEvery;
     }
     while (n >= _nextReport) {
-      _out(AiReportOut('periodic', _at, jsonEncode(calls.report())));
+      _out(_report('periodic'));
       _nextReport += reportEvery;
     }
   }

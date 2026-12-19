@@ -286,6 +286,11 @@ class AiWorkerClient {
   @visibleForTesting
   Map<int, List<AiEvent>> get resent => Map.unmodifiable(_resent);
 
+  /// Told of each batch's time from sent to acked (wall time; for the
+  /// tests, L3).
+  @visibleForTesting
+  void Function(Duration sentToAck)? onAck;
+
   /// A batch of events, in order. Dropped while a new worker starts; after
   /// the loop guard stopped monitoring, nothing.
   void send(List<AiEvent> events) {
@@ -350,7 +355,7 @@ class AiWorkerClient {
       _begin(w, _lastT ?? 0.0);
       w.stopSent = true;
       // the watchdog covers the stop too
-      w.pending.add((id: -1, lastT: _lastT ?? 0.0, sent: _ms));
+      w.pending.add((id: -1, lastT: _lastT ?? 0.0, sent: _us));
       w.commands!.send('stop');
     });
     return c.future;
@@ -363,7 +368,7 @@ class AiWorkerClient {
     _live?.commands!.send(('fault', fault.index, fromT, once));
   }
 
-  int get _ms => _wall.elapsedMilliseconds;
+  int get _us => _wall.elapsedMicroseconds;
 
   _Worker? get _live {
     final w = _worker;
@@ -398,7 +403,7 @@ class AiWorkerClient {
 
   void _batch(_Worker w, List<AiEvent> events) {
     final id = w.nextBatch++;
-    w.pending.add((id: id, lastT: events.last.t, sent: _ms));
+    w.pending.add((id: id, lastT: events.last.t, sent: _us));
     w.commands!.send(('batch', id, events));
   }
 
@@ -456,6 +461,12 @@ class AiWorkerClient {
       case ('failed', String message): // the models did not build
         w.error = message;
       case ('ack', int id):
+        final onAck = this.onAck;
+        if (onAck != null) {
+          for (final b in w.pending) {
+            if (b.id == id) onAck(Duration(microseconds: _us - b.sent));
+          }
+        }
         w.pending.removeWhere((b) => b.id == id);
         _checkIdle();
       case 'dropped': // after a caught error, the worker waits for restart
@@ -509,7 +520,7 @@ class AiWorkerClient {
   void _watch() {
     final w = _live;
     if (_closed || _ending || w == null || w.pending.isEmpty) return;
-    if (_ms - w.pending.first.sent <= _watchdog.inMilliseconds) return;
+    if (_us - w.pending.first.sent <= _watchdog.inMicroseconds) return;
     final t = w.pending.first.lastT;
     _emit(
       AiSessionFailed(
@@ -639,7 +650,8 @@ class _Worker {
   String? error;
   int nextBatch = 0;
 
-  /// The batches sent and not acked, oldest first (id -1: the stop).
+  /// The batches sent and not acked, oldest first (id -1: the stop); sent:
+  /// the client's wall time then, in microseconds.
   final ListQueue<({int id, double lastT, int sent})> pending = ListQueue();
 }
 
