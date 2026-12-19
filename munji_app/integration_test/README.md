@@ -270,8 +270,10 @@ Steps 1 to 3 above first (the Mac, USB debugging, the folders).
    flutter drive --profile --keep-app-running --driver=test_driver/integration_test.dart --target=integration_test/ai_service_device_test.dart --dart-define=MUNJI_DEVICE_DIR=$PHONE_DIR 2>&1 | tee "$OUT/l3/run.log"
    ```
 
-   The app's last `I/flutter` line must say `+29: All tests passed!`, with
+   The app's last `I/flutter` line must say `+32: All tests passed!`, with
    no failure count (step 4 says why the driver's line is not enough).
+   `flutter drive` counts 32: the 29 tests and the 3 `setUpAll` and
+   `tearDownAll`.
 
 4. The results off the phone, compared with the computer's, then the
    screen setting back:

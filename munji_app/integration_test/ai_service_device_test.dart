@@ -30,6 +30,18 @@ import '../test/ai_port/golden_test_timeout.dart' show goldenTestTimeout;
 ///   (its at on the computer: the phone's own timing); 30 health outputs;
 ///   no AiSessionFailed; its strip, complete. Printed: the time from each
 ///   batch sent to its ack, median and p95.
+///
+/// Result (19 December 2026, a Samsung SM-S938N, Android 16, arm64-v8a,
+/// profile; munji-app 4be5d62, munji_ai 4da96f1): as expected, every test
+/// passed, in 5 min 52 s (flutter drive counts +32: the 29 tests and the 3
+/// setUpAll and tearDownAll). F1: 25 alerts, 26 strips, 21 periodic
+/// reports and 778 health; each alert's serviceT the t of the event that
+/// made it, to the float (2.8e-14 s); ai_service.json the computer's byte
+/// for byte (cmp). F2: 9,528 events in 300.108 s, the feed at most 5.8 ms
+/// late; one VF/VT alert, t 132.5 s, at 136.5 s, serviceT 136.512 s; its
+/// strip complete; 30 health; no AiSessionFailed; 1,352 batches, sent to
+/// acked median 0.55 ms, p95 27.86 ms, max 98.30 ms (the computer's dry run
+/// before it: serviceT 136.515 s, median 0.30 ms, p95 9.53 ms).
 const String deviceDir = String.fromEnvironment('MUNJI_DEVICE_DIR');
 
 void main() {
