@@ -170,6 +170,7 @@ void main() {
       rhythm: standInModels.rhythm,
       pVt: standInModels.pVt,
       wide: standInModels.wide,
+      comparator: standInModels.comparator,
     );
     for (final c in cases) {
       final name = c['name'] as String;

@@ -13,6 +13,7 @@ import 'patch_on.dart';
 import 'rate_engine.dart' show analyse;
 import 'rate_rules.dart' show BeatUpdate, RateReport;
 import 'stream_filter.dart';
+import 'template_comparator.dart' show TemplateComparator;
 import 'wide_baseline.dart' show WideBaseline;
 
 /// The models the signal side runs, as functions, so that this class does
@@ -29,6 +30,9 @@ import 'wide_baseline.dart' show WideBaseline;
 ///   (GateFramer.normalize64) -> P(VT).
 /// - wide: the wide baseline on the patient's wide template at patch-on
 ///   (WideBaseline.prep, float32 [201]) -> P(wide).
+/// - comparator: the template comparator on one beat and the patient's wide
+///   template (TemplateComparator.pairInputs, float32 [2 x 201]) ->
+///   P(ventricular).
 typedef AiModels = ({
   double Function(Float32List frame) gate,
   Float32List Function(Float32List window) beat,
@@ -36,6 +40,7 @@ typedef AiModels = ({
   Float32List Function(Float32List window) rhythm,
   double Function(Float64List z) pVt,
   double Function(Float32List template) wide,
+  double Function(Float32List pair) comparator,
 });
 
 /// One 5 s gate block from [start]: P(usable), or null when the block has a
@@ -100,12 +105,29 @@ typedef RateRow = ({
   GapCause? noData,
 });
 
+/// One beat of a comparator row: the peak (a sample of the wear),
+/// P(ventricular), unlike (TemplateComparator.isUnlike) and plausible (the
+/// size check, TemplateComparator.plausible).
+typedef ComparatorBeat = ({int peak, double p, bool unlike, bool plausible});
+
+/// One comparator row (app_reference.py's comparator trace), for the beat
+/// window [start, end): its beats in the peak stream's order; none, and
+/// why ([noData]), when the window has a sample missing.
+typedef ComparatorRow = ({
+  double t,
+  int start,
+  int end,
+  List<ComparatorBeat> beats,
+  GapCause? noData,
+});
+
 /// The signal side of munji-ai's reference on the AI path's timeline:
 /// munji_ai/inference/app_reference.py AppReference (push, stop, missing,
 /// _resume, finish, _run_ticks, _tick, _gate_blocks, _usable, _lead_off,
-/// _no_data, _beat_window, _beat_window_no_data, _shockable, _rate,
-/// _rate_no_data, _rhythm), section "Gaps and new measurements". It listens
-/// to its [timeline] and works as the samples come.
+/// _no_data, _beat_window, _beat_window_no_data, _comparator, _shockable,
+/// _rate, _rate_no_data, _rhythm, _trim), section "Gaps and new
+/// measurements". It listens to its [timeline] and works as the samples
+/// come.
 ///
 /// - The filter: the samples go through a [StreamFilter] as they come. When
 ///   they stop, it is flushed (its last samples are final then); missing
@@ -116,7 +138,8 @@ typedef RateRow = ({
 ///   this 2.5 s grid). The grid goes on over a gap and over a new
 ///   measurement: a new session starts from a new AiSignal.
 /// - Each tick, in order: the gate's new 5 s blocks, the patch-on search,
-///   the beat window (20 s every 10 s), the rate engine's report (40 s,
+///   the beat window (20 s every 10 s, with the comparator), the rate
+///   engine's report (40 s,
 ///   every tick), ShockableNet (5 s every 2.5 s), the rate row, RhythmNet
 ///   (30 s every 15 s); the report comes before ShockableNet as the
 ///   reference hands it on with it. A block or window with a sample
@@ -132,6 +155,23 @@ typedef RateRow = ({
 /// - The rate engine (7-6c): [analyse] on each 40 s window with every
 ///   sample, with [pWave]; its [rateRows]. The rate row of the tick where
 ///   patch-on found the P wave has it already.
+/// - The comparator (7-5, _comparator): the rate engine's beats make one
+///   stream (_rate): the first rate window, of the wear or after a gap,
+///   hands on all its beats, each later one those of its newest 2.5 s; a
+///   beat within [dedup] samples of the one before is dropped, the one
+///   before being the last one handed on, dropped or not. A rate window
+///   with a sample missing hands on nothing. Each beat window, once
+///   [tplWide] exists, runs the comparator ([AiModels] comparator) on the
+///   stream's beats in the window whose cut ([cutBefore] samples before the
+///   peak, [cutAfter] from it) is in the signal so far with every sample,
+///   whether the gate passed the window or not: [comparatorRows], each beat
+///   with P(ventricular), unlike and plausible. A beat run in an earlier
+///   window keeps its answer. A beat window with a sample missing has a row
+///   with no beats and the cause. The beat window comes before the rate
+///   row, so it reads the beats of the rate windows up to the tick before.
+///   After a gap, in the same measurement or a new one, the stream starts
+///   again (_resume); after each tick the beats no later beat window can
+///   need are forgotten (_trim).
 /// - The beat check (7-6c): one [BeatTrack] for the whole wear (a gap or a
 ///   new measurement does not restart it, as the reference): each beat
 ///   window adds its beats ([beatChecks]), every class; a window with a
@@ -149,14 +189,12 @@ typedef RateRow = ({
 /// - The timeline's mark_lead_off check: samples a tick has read already
 ///   cannot be marked (a StateError), as app_reference.py.
 ///
-/// Not here: patch-on's calls to the decision layer (on_patch_template,
-/// set_baseline) and the SVT tracker's template, the comparator, the peak
-/// stream the comparator reads
-/// (_stream, _last_peak, _first_rate, _trim: it goes with the comparator,
-/// built from [rateRows]' reports), the SVT tracker and the decision layer
-/// (on_rate and on_beat_check come with the calls stage); the app's clock
-/// (it waits for the engineer's test, stage 2b); trimming the wear for live
-/// data: the whole wear is kept, as the reference keeps it.
+/// Not here: the calls to the decision layer (patch-on's on_patch_template
+/// and set_baseline, on_rate, on_beat_check and on_template_beats come with
+/// the calls stage), the SVT tracker's template, the SVT tracker and the
+/// decision layer; the app's clock (it waits for the engineer's test, stage
+/// 2b); trimming the wear for live data: the whole wear is kept, as the
+/// reference keeps it (only the comparator's beats are trimmed, _trim).
 class AiSignal implements TimelineListener {
   AiSignal(this.models);
 
@@ -187,6 +225,18 @@ class AiSignal implements TimelineListener {
   /// tick.
   static const int rateSamples = 10000;
 
+  /// CUT_BEFORE and CUT_AFTER: the comparator's cut around a peak,
+  /// TemplateComparator.beatSamples (221) with the peak at pre + lag: 85
+  /// samples before it, the peak and 135 after.
+  static const int cutBefore = TemplateComparator.pre + TemplateComparator.lag;
+  static const int cutAfter =
+      TemplateComparator.window -
+      TemplateComparator.pre +
+      TemplateComparator.lag;
+
+  /// DEDUP: int(config.BEAT_DEDUP_SEC x fs), 37 samples.
+  static final int dedup = (beatDedupSec * fs).toInt();
+
   StreamFilter _filter = StreamFilter();
   Float64List _x = Float64List(1 << 16);
   int _xn = 0;
@@ -199,6 +249,7 @@ class AiSignal implements TimelineListener {
   final List<ShockRow> shockRows = [];
   final List<RhythmRow> rhythmRows = [];
   final List<RateRow> rateRows = [];
+  final List<ComparatorRow> comparatorRows = [];
 
   /// The beat check's updates: one for each beat window, then finish()'s
   /// flush.
@@ -222,6 +273,13 @@ class AiSignal implements TimelineListener {
 
   /// Made once with the AiSignal, never started again.
   final BeatTrack _track = BeatTrack();
+
+  // the detector's beats for the comparator (_stream, _last_peak,
+  // _first_rate, _cmp): started again after a gap
+  final List<int> _stream = [];
+  int? _lastPeak;
+  bool _firstRate = true;
+  final Map<int, (double, bool)> _cmp = {};
 
   /// The filtered signal, final samples only, NaN where missing. A view:
   /// read only.
@@ -267,6 +325,10 @@ class AiSignal implements TimelineListener {
   @override
   void samplesResumed(bool newMeasurement) {
     _filter = StreamFilter();
+    _stream.clear();
+    _lastPeak = null;
+    _firstRate = true;
+    _cmp.clear();
     final start = timeline.samples; // the timeline adds the measurement after
     if (newMeasurement) {
       patchOns.add(patchOn);
@@ -328,6 +390,7 @@ class AiSignal implements TimelineListener {
     if (e >= rhythmSamples && (e - rhythmSamples) % rhythmStride == 0) {
       _rhythm(e - rhythmSamples, e, flags);
     }
+    _trim(e);
   }
 
   void _gateBlocks(int e, Int8List flags) {
@@ -371,6 +434,15 @@ class AiSignal implements TimelineListener {
         margin: null,
         noData: gap,
       ));
+      if (tplWide != null) {
+        comparatorRows.add((
+          t: e / fs,
+          start: s,
+          end: e,
+          beats: const [],
+          noData: gap,
+        ));
+      }
       beatChecks.add(_track.addWindow(_window(0, e), s, false, const []));
       return;
     }
@@ -396,6 +468,7 @@ class AiSignal implements TimelineListener {
       margin: margin,
       noData: null,
     ));
+    if (tplWide != null) _comparator(s, e, flags);
     beatChecks.add(
       _track.addWindow(_window(0, e), s, judged.usable, [
         for (final b in beats) b.$1,
@@ -457,6 +530,73 @@ class AiSignal implements TimelineListener {
       pWave: pWave != null,
       noData: gap,
     ));
+    if (report != null) _addPeaks(s, e, report.peaks);
+  }
+
+  /// _rate's part for the comparator: the report's beats ([RateReport.peaks],
+  /// from the window's start) to the stream; all of them from the first
+  /// rate window, then those at or after e - tick; a beat within [dedup] of
+  /// the last one handed on (dropped or not) is dropped.
+  void _addPeaks(int s, int e, List<int> peaks) {
+    final first = _firstRate;
+    _firstRate = false;
+    for (final q in peaks) {
+      final p = q + s;
+      if (!first && p < e - tick) continue;
+      final last = _lastPeak;
+      _lastPeak = p;
+      if (last == null || p - last > dedup) _stream.add(p);
+    }
+  }
+
+  /// _comparator: the stream's beats in [s, e) whose cut is in the signal
+  /// so far with every sample, in the stream's order, against [tplWide]; a
+  /// beat run before keeps its answer (_cmp).
+  void _comparator(int s, int e, Int8List flags) {
+    final tpl = tplWide!;
+    final beats = <ComparatorBeat>[];
+    for (final b in _stream) {
+      if (b < s || b >= e || b - cutBefore < 0 || b + cutAfter > e) continue;
+      if (noData(flags, b - cutBefore, b + cutAfter) != null) continue;
+      final (p, ok) = _cmp[b] ??= _compare(
+        _window(b - cutBefore, b + cutAfter),
+        tpl,
+      );
+      beats.add((
+        peak: b,
+        p: p,
+        unlike: TemplateComparator.isUnlike(p),
+        plausible: ok,
+      ));
+    }
+    comparatorRows.add((
+      t: e / fs,
+      start: s,
+      end: e,
+      beats: beats,
+      noData: null,
+    ));
+  }
+
+  /// One beat's cut against the wide template: P(ventricular), its input
+  /// checked finite (G6), and the size check.
+  (double, bool) _compare(Float64List cut, Float64List tpl) {
+    final input = TemplateComparator.pairInputs(cut, tpl).input;
+    _finite(input, 'the comparator');
+    return (
+      models.comparator(input),
+      TemplateComparator.plausible(TemplateComparator.sizeRatio(cut, tpl)),
+    );
+  }
+
+  /// _trim: forget the stream's beats (and their answers) no later beat
+  /// window can need.
+  void _trim(int e) {
+    final lo = e - beatSamples - tick;
+    if (_stream.isNotEmpty && _stream.first < lo) {
+      _stream.removeWhere((b) => b < lo);
+      _cmp.removeWhere((b, _) => b < lo);
+    }
   }
 
   void _rhythm(int s, int e, Int8List flags) {

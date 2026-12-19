@@ -23,6 +23,7 @@ import 'package:munji_app/ai/wide_baseline.dart';
 import 'package:munji_app/services/device_config.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
+import 'comparator_check.dart';
 import 'golden_test_timeout.dart';
 import 'patch_on_check.dart';
 
@@ -996,6 +997,13 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
   // samples, no gap). Its record goes to port.json's patch_on and must be
   // the golden file's in every key but tracker_template (7-7), within
   // munji-ai's check.
+  //
+  // 7-5: the comparator's rows from the same run go to port.json's
+  // comparator and must be the golden file's: the same rows, t and peaks,
+  // p within 1e-4, unlike and plausible the same. Each comparator input is
+  // counted and checked finite (G6); each case's comparator is then run
+  // again on the same cuts and timed.
+  var cmpInputs = 0, cmpNotFinite = 0;
   final AiModels models = (
     gate: (f) => gate.run(f),
     beat: (w) => beat.run(w),
@@ -1003,8 +1011,17 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
     rhythm: (w) => rhythm.run(w),
     pVt: (z) => namer.pVt(z),
     wide: (t) => wideBaseline.run(t),
+    comparator: (x) {
+      cmpInputs++;
+      if (x.any((v) => !v.isFinite)) cmpNotFinite++;
+      return comparator.run(x);
+    },
   );
   final patchOnOf = <String, Map<String, Object?>>{};
+  final comparatorOf = <String, List<Map<String, Object?>>>{};
+  var maxDp = 0.0, againDp = 0.0;
+  final callMs = <double>[], pairMs = <double>[], runMs = <double>[];
+  final windowMs = <double>[];
   for (final c in cases) {
     final name = c['name'] as String;
 
@@ -1035,6 +1052,45 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
       final want = withoutTracker(expected['patch_on'] as Map);
       expect(goldenClose(want, got, patchOnTolerance), isTrue,
           reason: 'patch_on: $got, expected $want');
+
+      // 7-5: the comparator
+      final rows = [for (final r in sig.comparatorRows) comparatorJson(r)];
+      comparatorOf[name] = rows;
+      port[name]!['comparator'] = rows;
+      final d = comparatorDiffs(expected['comparator'] as List, rows);
+      maxDp = math.max(maxDp, d.maxDp);
+      expect(d.diffs, isEmpty, reason: 'comparator');
+      expect(rows.isEmpty, sig.tplWide == null, reason: 'rows and tplWide');
+      // the time: each beat once, in its first window, as the cache does
+      final tpl = sig.tplWide;
+      if (tpl == null) return;
+      final x = sig.filtered;
+      final seen = <int>{};
+      for (final r in sig.comparatorRows) {
+        var ms = 0.0, any = false;
+        for (final b in r.beats) {
+          if (!seen.add(b.peak)) continue;
+          any = true;
+          final all = Stopwatch()..start();
+          final cut = Float64List.sublistView(
+              x, b.peak - AiSignal.cutBefore, b.peak + AiSignal.cutAfter);
+          final pair = Stopwatch()..start();
+          final input = TemplateComparator.pairInputs(cut, tpl).input;
+          pair.stop();
+          TemplateComparator.plausible(TemplateComparator.sizeRatio(cut, tpl));
+          final run = Stopwatch()..start();
+          final p = comparator.run(input);
+          run.stop();
+          all.stop();
+          againDp = math.max(againDp, (p - b.p).abs());
+          final one = all.elapsedMicroseconds / 1000;
+          callMs.add(one);
+          pairMs.add(pair.elapsedMicroseconds / 1000);
+          runMs.add(run.elapsedMicroseconds / 1000);
+          ms += one;
+        }
+        if (any) windowMs.add(ms);
+      }
     });
   }
 
@@ -1051,6 +1107,72 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
     if (only.isEmpty) {
       expect([patchOnOf.length, found, wide, pWave], [17, 15, 1, 14]);
       expect(patchOnOf['cinc/b124s']!['wide'], isTrue);
+    }
+  });
+
+  test('comparator: the rows of every case (7-5)', () {
+    // rows, beats (each once), unlike, not plausible: limit A of 7-5
+    const table = <String, List<int>>{
+      'synthetic/clean': [27, 311, 0, 0],
+      'synthetic/vf': [27, 391, 141, 0],
+      'synthetic/af': [53, 718, 0, 0],
+      'synthetic/asystole': [17, 183, 0, 0],
+      'synthetic/brady': [29, 263, 0, 0],
+      'synthetic/profound': [29, 244, 0, 0],
+      'synthetic/svt': [29, 480, 0, 0],
+      'synthetic/svt_jitter': [29, 486, 0, 0],
+      'synthetic/pvc': [33, 380, 105, 0],
+      'synthetic/noise': [23, 263, 61, 7],
+      'synthetic/lead_off': [21, 208, 2, 0],
+      'synthetic/wct': [23, 322, 128, 0],
+      'synthetic/small': [9, 101, 0, 0],
+      'cinc/a142s': [0, 0, 0, 0],
+      'cinc/b124s': [27, 223, 0, 0],
+      'cinc/a103l': [0, 0, 0, 0],
+      'fantasia/f1o02': [27, 256, 0, 0],
+    };
+    final total = [0, 0, 0, 0];
+    var inRows = 0;
+    for (final MapEntry(key: name, value: rows) in comparatorOf.entries) {
+      final n = comparatorCounts(rows);
+      final got = [n.rows, n.beats, n.unlike, n.notPlausible];
+      // ignore: avoid_print
+      print('comparator $name: rows ${n.rows}, beats ${n.beats} '
+          '(${n.inRows} in the rows), unlike ${n.unlike}, '
+          'not plausible ${n.notPlausible}');
+      if (table.containsKey(name)) expect(got, table[name], reason: name);
+      for (var k = 0; k < 4; k++) {
+        total[k] += got[k];
+      }
+      inRows += n.inRows;
+    }
+    double median(List<double> v) {
+      final s = [...v]..sort();
+      return s.isEmpty ? double.nan : s[s.length ~/ 2];
+    }
+
+    double most(List<double> v) => v.isEmpty ? double.nan : v.reduce(math.max);
+    String ms(double v) => v.toStringAsFixed(3);
+    // ignore: avoid_print
+    print('comparator: ${comparatorOf.length} cases, rows ${total[0]}, '
+        'beats ${total[1]} ($inRows in the rows), unlike ${total[2]}, '
+        'not plausible ${total[3]}; largest |p - golden p| $maxDp; '
+        'inputs $cmpInputs, not finite $cmpNotFinite; '
+        'run again: largest |p - p| $againDp');
+    // ignore: avoid_print
+    print('comparator time (ms): one call (the cut, pairInputs, sizeRatio, '
+        'run) median ${ms(median(callMs))}, longest ${ms(most(callMs))} '
+        '(${callMs.length} calls); pairInputs median '
+        '${ms(median(pairMs))}, longest ${ms(most(pairMs))}; run median '
+        '${ms(median(runMs))}, longest ${ms(most(runMs))}; a beat window '
+        '(its new beats) median ${ms(median(windowMs))}, longest '
+        '${ms(most(windowMs))} (${windowMs.length} windows with a new beat)');
+    expect(cmpInputs, greaterThan(0), reason: 'comparator inputs');
+    expect(cmpNotFinite, 0, reason: 'comparator inputs not finite (G6)');
+    if (only.isEmpty) {
+      expect(comparatorOf.length, 17, reason: 'cases');
+      expect(total, [403, 4829, 437, 7], reason: 'the totals');
+      expect(inRows, 8206, reason: 'beats in the rows');
     }
   });
 

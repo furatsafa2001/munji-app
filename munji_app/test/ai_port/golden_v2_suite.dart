@@ -12,10 +12,12 @@ import 'package:munji_app/ai/packet_stream.dart';
 import 'package:munji_app/ai/quality_gate.dart';
 import 'package:munji_app/ai/rhythm_net.dart';
 import 'package:munji_app/ai/shockable_net.dart';
+import 'package:munji_app/ai/template_comparator.dart';
 import 'package:munji_app/ai/vfvt_namer.dart';
 import 'package:munji_app/ai/wide_baseline.dart';
 import 'package:munji_app/services/device_config.dart';
 
+import 'comparator_check.dart';
 import 'golden_test_timeout.dart';
 import 'patch_on_check.dart';
 
@@ -114,8 +116,11 @@ void goldenV2Tests(GoldenV2Files files) {
   late RhythmNet rhythm;
   late VfvtNamer namer;
   late WideBaseline wideBaseline;
+  late TemplateComparator comparator;
   var inputs = 0;
   var notFinite = 0;
+  var comparatorInputs = 0;
+  var comparatorMaxDp = 0.0;
   void seen(List<double> x) {
     inputs++;
     if (x.any((v) => !v.isFinite)) notFinite++;
@@ -146,6 +151,11 @@ void goldenV2Tests(GoldenV2Files files) {
       seen(t);
       return wideBaseline.run(t);
     },
+    comparator: (x) {
+      seen(x);
+      comparatorInputs++;
+      return comparator.run(x);
+    },
   );
   setUpAll(() async {
     gate = await QualityGate.fromAsset();
@@ -154,6 +164,7 @@ void goldenV2Tests(GoldenV2Files files) {
     rhythm = await RhythmNet.fromAsset();
     namer = await VfvtNamer.fromAsset();
     wideBaseline = await WideBaseline.fromAsset();
+    comparator = await TemplateComparator.fromAsset();
   });
   tearDownAll(() {
     gate.close();
@@ -161,6 +172,7 @@ void goldenV2Tests(GoldenV2Files files) {
     shockable.close();
     rhythm.close();
     wideBaseline.close();
+    comparator.close();
   });
 
   tearDownAll(() {
@@ -288,6 +300,8 @@ void goldenV2Tests(GoldenV2Files files) {
         'patch_on': [
           for (final p in [...sig.patchOns, sig.patchOn]) p.toJson(),
         ],
+        // 7-5
+        'comparator': [for (final r in sig.comparatorRows) comparatorJson(r)],
       };
 
       final expected = (c['expected'] as Map)['decoded'] as Map;
@@ -525,6 +539,14 @@ void goldenV2Tests(GoldenV2Files files) {
         isTrue,
         reason: 'patch_on: $got, expected $want',
       );
+      // 12. the comparator (7-5): the golden file's rows, t and peaks, p
+      //    within 1e-4, unlike, plausible and no_data the same
+      final d = comparatorDiffs(
+        (c['expected'] as Map)['comparator'] as List,
+        port[name]!['comparator'] as List,
+      );
+      if (d.maxDp > comparatorMaxDp) comparatorMaxDp = d.maxDp;
+      expect(d.diffs, isEmpty, reason: 'comparator');
     });
   }
 
@@ -548,6 +570,73 @@ void goldenV2Tests(GoldenV2Files files) {
       expect([records, found, wide, pWave], [31, 28, 3, 26]);
       final f450 = (port['cinc/f450s']!['patch_on'] as List).single as Map;
       expect(f450['stretch'], [10.0, 20.0]);
+    }
+  });
+
+  test('comparator: the rows of every case (7-5)', () {
+    // rows, no_data, beats (each once), unlike, not plausible: limit B of
+    // 7-5
+    const table = <String, List<int>>{
+      'synthetic/clean': [27, 0, 311, 0, 0],
+      'synthetic/vf': [27, 0, 391, 141, 0],
+      'synthetic/af': [53, 0, 718, 0, 0],
+      'synthetic/asystole': [17, 0, 183, 0, 0],
+      'synthetic/brady': [29, 0, 263, 0, 0],
+      'synthetic/profound': [29, 0, 244, 0, 0],
+      'synthetic/svt': [29, 0, 480, 0, 0],
+      'synthetic/svt_jitter': [29, 0, 486, 0, 0],
+      'synthetic/pvc': [33, 0, 380, 105, 0],
+      'synthetic/noise': [23, 0, 263, 61, 7],
+      'synthetic/lead_off': [17, 2, 168, 0, 0],
+      'synthetic/wct': [23, 0, 322, 128, 0],
+      'synthetic/small': [9, 0, 101, 0, 0],
+      'gap/packet_lost': [27, 2, 274, 0, 0],
+      'gap/link_down': [27, 7, 204, 0, 0],
+      'gap/lead_off': [23, 3, 239, 0, 0],
+      'gap/lead_off_while_down': [24, 6, 204, 0, 0],
+      'gap/restart': [23, 4, 227, 0, 0],
+      'gap/charging': [24, 6, 204, 0, 0],
+      'cinc/a142s': [0, 0, 0, 0, 0],
+      'cinc/b124s': [27, 0, 223, 0, 0],
+      'cinc/a103l': [0, 0, 0, 0, 0],
+      'fantasia/f1o02': [27, 0, 256, 0, 0],
+      'cinc/t106s': [0, 0, 0, 0, 0],
+      'cinc/v131l': [27, 0, 331, 0, 0],
+      'cinc/f450s': [27, 0, 55, 50, 6],
+    };
+    final total = [0, 0, 0, 0, 0];
+    final causes = <String, int>{};
+    var inRows = 0;
+    for (final MapEntry(key: name, value: p) in port.entries) {
+      final n = comparatorCounts(p['comparator'] as List);
+      final noData = n.noData.values.fold(0, (a, b) => a + b);
+      final got = [n.rows, noData, n.beats, n.unlike, n.notPlausible];
+      // ignore: avoid_print
+      print(
+        'comparator $name: rows ${n.rows}, no_data ${n.noData}, beats '
+        '${n.beats} (${n.inRows} in the rows), unlike ${n.unlike}, '
+        'not plausible ${n.notPlausible}',
+      );
+      if (table.containsKey(name)) expect(got, table[name], reason: name);
+      for (var k = 0; k < 5; k++) {
+        total[k] += got[k];
+      }
+      n.noData.forEach((k, v) => causes[k] = (causes[k] ?? 0) + v);
+      inRows += n.inRows;
+    }
+    // ignore: avoid_print
+    print(
+      'comparator: ${port.length} cases, rows ${total[0]}, no_data '
+      '${total[1]} $causes, beats ${total[2]} ($inRows in the rows), '
+      'unlike ${total[3]}, not plausible ${total[4]}; largest '
+      '|p - golden p| $comparatorMaxDp; inputs $comparatorInputs',
+    );
+    if (only.isEmpty) {
+      expect(port.length, 26, reason: 'cases');
+      expect(total, [601, 30, 6527, 485, 13], reason: 'the totals');
+      expect(causes, {'bluetooth': 16, 'patch': 8, 'intended': 6});
+      expect(inRows, 10936, reason: 'beats in the rows');
+      expect(comparatorInputs, greaterThan(0), reason: 'comparator inputs');
     }
   });
 }
@@ -898,6 +987,7 @@ void _leadOffCheck() {
     rhythm: (_) => Float32List(3),
     pVt: (_) => 0.5,
     wide: (_) => 0.0,
+    comparator: (_) => 0.0,
   );
   const p = PacketStream.periodS;
   const off = DeviceConfig.leadOffAny;
