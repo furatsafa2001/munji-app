@@ -1,7 +1,8 @@
 import 'dart:math' as math;
 
 // The golden files' patch_on against the port's, for golden_v1_suite.dart,
-// golden_v2_suite.dart and patch_on_port_test.dart (7-4).
+// golden_v2_suite.dart and patch_on_port_test.dart (7-4), every key
+// tracker_template included (7-7b).
 
 /// The tolerance of munji-ai's check for patch_on
 /// (export/app_golden.py: G._close(exp, got, 1e-6)).
@@ -38,10 +39,3 @@ bool goldenClose(Object? a, Object? b, double tol) {
   }
   return a == b;
 }
-
-/// A golden patch_on record without tracker_template, which the SVT
-/// tracker sets (7-7, not ported yet).
-Map<String, dynamic> withoutTracker(Map record) => {
-  for (final e in record.entries)
-    if (e.key != 'tracker_template') e.key as String: e.value,
-};

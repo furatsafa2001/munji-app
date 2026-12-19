@@ -13,9 +13,11 @@ import 'wide_baseline.dart' show WideBaseline;
 // _resume that starts it again). munji-ai's code is the reference: where
 // this file and it differ, this file is wrong.
 //
-// Not here: the decision layer's calls (on_patch_template, set_baseline),
-// the SVT tracker's template (tracker_template, 7-7) and the comparator
-// (7-5).
+// The record also keeps the SVT tracker's own template (tracker_template,
+// 7-7b), which AiSignal sets from the tracker's template event.
+//
+// Not here: the decision layer's calls (on_patch_template, set_baseline).
+// The comparator and the SVT tracker run in AiSignal (7-5, 7-7b).
 
 /// template_pairs.DETECT_WIN_SEC: detect_all's windows, in seconds.
 const double detectWinSec = 40.0;
@@ -146,7 +148,7 @@ typedef PatchOnFound = ({bm.Template tpl, Float64List wide, pw.PWave? pWave});
 /// The patch-on search of one measurement, as app_reference.py runs it
 /// (_patch_on, and _resume): its state, and its record (patch_on: found,
 /// searches, searched_to, searched_from, measurement, t, stretch, qrs_mv,
-/// p_wide, wide, p_wave; [toJson]).
+/// p_wide, wide, p_wave, tracker_template; [toJson]).
 ///
 /// At each tick e it searches x[seg0:L], L = seg0 + min(tileLen + tile x
 /// tileStep, searchEnd), once L <= e and no sample of it is missing: 40 s,
@@ -188,6 +190,11 @@ class PatchOnSearch {
   double? pWide;
   bool? wide;
   bool? pWave;
+
+  /// The SVT tracker's template in this measurement (app_reference.py
+  /// patch_on["tracker_template"]): its stretch on the timeline and the time
+  /// of its template event, in seconds; set by AiSignal, null until then.
+  ({double start, double end, double t})? trackerTemplate;
 
   /// Still searching.
   bool get searching => _searching;
@@ -258,5 +265,7 @@ class PatchOnSearch {
       'wide': wide,
       'p_wave': pWave,
     },
+    if (trackerTemplate case final tt?)
+      'tracker_template': [tt.start, tt.end, tt.t],
   };
 }

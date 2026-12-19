@@ -296,12 +296,22 @@ void goldenV2Tests(GoldenV2Files files) {
               'mean': r.mean,
             },
         ],
-        // 7-4: each measurement's, in order, with no tracker_template (7-7)
+        // 7-4: each measurement's, in order (tracker_template: 7-7b)
         'patch_on': [
           for (final p in [...sig.patchOns, sig.patchOn]) p.toJson(),
         ],
         // 7-5
         'comparator': [for (final r in sig.comparatorRows) comparatorJson(r)],
+        // 7-7b: the SVT tracker's alert and report events
+        'fast_narrow': [
+          for (final r in sig.fastNarrowRows)
+            {
+              't': r.t,
+              'kind': r.kind,
+              'usable': r.usable,
+              'lead_off': r.leadOff,
+            },
+        ],
       };
 
       final expected = (c['expected'] as Map)['decoded'] as Map;
@@ -528,11 +538,8 @@ void goldenV2Tests(GoldenV2Files files) {
         reason: 'model inputs with a value that is not a number',
       );
       // 11. patch-on (7-4): each measurement's record the golden file's, in
-      //    every key but tracker_template (7-7), within munji-ai's check
-      final want = [
-        for (final r in (c['expected'] as Map)['patch_on'] as List)
-          withoutTracker(r as Map),
-      ];
+      //    every key, tracker_template too (7-7b), within munji-ai's check
+      final want = (c['expected'] as Map)['patch_on'] as List;
       final got = port[name]!['patch_on'] as List;
       expect(
         goldenClose(want, got, patchOnTolerance),
@@ -547,27 +554,60 @@ void goldenV2Tests(GoldenV2Files files) {
       );
       if (d.maxDp > comparatorMaxDp) comparatorMaxDp = d.maxDp;
       expect(d.diffs, isEmpty, reason: 'comparator');
+      // 13. the SVT tracker (7-7b): the golden file's fast_narrow rows, t
+      //    within its time_s, kind, usable and lead_off the same
+      final timeTol = ((golden['tolerances'] as Map)['time_s'] as num)
+          .toDouble();
+      final wantFn = ((c['expected'] as Map)['fast_narrow'] as List)
+          .cast<Map>();
+      final gotFn = (port[name]!['fast_narrow'] as List).cast<Map>();
+      final fnBad = <String>[
+        if (gotFn.length != wantFn.length)
+          '${gotFn.length} rows, expected ${wantFn.length}',
+        for (var k = 0; k < gotFn.length && k < wantFn.length; k++)
+          if (((gotFn[k]['t'] as double) - (wantFn[k]['t'] as num)).abs() >
+                  timeTol ||
+              gotFn[k]['kind'] != wantFn[k]['kind'] ||
+              gotFn[k]['usable'] != wantFn[k]['usable'] ||
+              gotFn[k]['lead_off'] != wantFn[k]['lead_off'])
+            'row $k: ${gotFn[k]}, expected ${wantFn[k]}',
+      ];
+      expect(fnBad, isEmpty, reason: 'fast_narrow');
     });
   }
 
-  test('patch_on: the records of every case (7-4)', () {
-    var records = 0, found = 0, wide = 0, pWave = 0;
+  test('fast_narrow: the rows of every case (7-7b)', () {
+    final rows = <String, int>{};
+    for (final MapEntry(key: name, value: p) in port.entries) {
+      final n = (p['fast_narrow'] as List).length;
+      if (n > 0) rows[name] = n;
+    }
+    // ignore: avoid_print
+    print('fast_narrow: ${rows.values.fold(0, (a, b) => a + b)} rows: $rows');
+    if (only.isEmpty) {
+      expect(rows, {'synthetic/svt': 2, 'synthetic/svt_jitter': 1});
+    }
+  });
+
+  test('patch_on: the records of every case (7-4, 7-7b)', () {
+    var records = 0, found = 0, wide = 0, pWave = 0, tracker = 0;
     for (final p in port.values) {
       for (final r in (p['patch_on'] as List).cast<Map<String, Object?>>()) {
         records++;
         if (r['found'] == true) found++;
         if (r['wide'] == true) wide++;
         if (r['p_wave'] == true) pWave++;
+        if (r.containsKey('tracker_template')) tracker++;
       }
     }
     // ignore: avoid_print
     print(
       'patch_on: $records records in ${port.length} cases, found $found, '
-      'wide $wide, p_wave $pWave',
+      'wide $wide, p_wave $pWave, tracker_template $tracker',
     );
     if (only.isEmpty) {
       expect(port.length, 26, reason: 'cases');
-      expect([records, found, wide, pWave], [31, 28, 3, 26]);
+      expect([records, found, wide, pWave, tracker], [31, 28, 3, 26, 28]);
       final f450 = (port['cinc/f450s']!['patch_on'] as List).single as Map;
       expect(f450['stretch'], [10.0, 20.0]);
     }

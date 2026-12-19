@@ -995,8 +995,8 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
   // packets to its timeline in order, one every PacketStream.periodS, with
   // the app's models (app_golden.py answers: the reference on the packets'
   // samples, no gap). Its record goes to port.json's patch_on and must be
-  // the golden file's in every key but tracker_template (7-7), within
-  // munji-ai's check.
+  // the golden file's in every key, tracker_template too (the SVT
+  // tracker's, 7-7b), within munji-ai's check.
   //
   // 7-5: the comparator's rows from the same run go to port.json's
   // comparator and must be the golden file's: the same rows, t and peaks,
@@ -1049,7 +1049,7 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
       final got = sig.patchOn.toJson();
       patchOnOf[name] = got;
       (port[name] ??= <String, dynamic>{})['patch_on'] = got;
-      final want = withoutTracker(expected['patch_on'] as Map);
+      final want = expected['patch_on'] as Map;
       expect(goldenClose(want, got, patchOnTolerance), isTrue,
           reason: 'patch_on: $got, expected $want');
 
@@ -1094,18 +1094,22 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
     });
   }
 
-  test('patch_on: the records of every case (7-4)', () {
+  test('patch_on: the records of every case (7-4, 7-7b)', () {
     var found = 0, wide = 0, pWave = 0;
-    for (final r in patchOnOf.values) {
+    final noTracker = <String>[];
+    for (final MapEntry(key: name, value: r) in patchOnOf.entries) {
       if (r['found'] == true) found++;
       if (r['wide'] == true) wide++;
       if (r['p_wave'] == true) pWave++;
+      if (!r.containsKey('tracker_template')) noTracker.add(name);
     }
     // ignore: avoid_print
     print('patch_on: ${patchOnOf.length} cases, found $found, wide $wide, '
-        'p_wave $pWave');
+        'p_wave $pWave, tracker_template '
+        '${patchOnOf.length - noTracker.length} (none in $noTracker)');
     if (only.isEmpty) {
       expect([patchOnOf.length, found, wide, pWave], [17, 15, 1, 14]);
+      expect(noTracker..sort(), ['cinc/a103l', 'cinc/a142s']);
       expect(patchOnOf['cinc/b124s']!['wide'], isTrue);
     }
   });

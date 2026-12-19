@@ -15,7 +15,7 @@ import 'golden_v1_suite.dart';
 ///
 /// then, in munji-ai with its .venv active (-B: no .pyc written there):
 ///
-///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate beat rhythm shockable
+///   python -B -m munji_ai.export.app_golden --check APP/build/ai_port/port.json --stages decoded filter gate patch_on beat rhythm shockable
 ///
 /// (APP: this app's folder, munji_app.)
 ///
@@ -42,9 +42,19 @@ import 'golden_v1_suite.dart';
 /// MUNJI_CASES        case names, comma-separated (default: every case)
 /// MUNJI_PORT_OUT     where port.json goes (default: build/ai_port/port.json)
 ///
-/// Stages so far: decoded, filter, gate, beat, shockable, rhythm. In
-/// shockable, p_vt is the VF/VT namer's where p reaches
-/// DecisionConfig.shockThreshold, as the reference runs it, else null.
+/// Stages so far: decoded, filter, gate, patch_on (tracker_template
+/// included, 7-7b), beat, comparator, shockable, rhythm. In shockable, p_vt
+/// is the VF/VT namer's where p reaches DecisionConfig.shockThreshold, as
+/// the reference runs it, else null.
+///
+/// Expected (19 December 2026, 7-7b, written before the first run): every
+/// case as before; tracker_template in 15 of the 17 records (not
+/// cinc/a142s and cinc/a103l); the checker line above gives the
+/// reference's answers on the stages it checks.
+/// Result (19 December 2026, munji_ai 4da96f1, a macOS computer): every
+/// case passed; tracker_template in 15 of 17 (none in cinc/a142s and
+/// cinc/a103l); the checker line: 17 of 17 "same" on 7 of 14 stages
+/// (PARTIAL). As expected.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the model
   goldenV1Tests(GoldenV1Files.fromEnvironment(Platform.environment));
