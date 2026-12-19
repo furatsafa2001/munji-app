@@ -491,6 +491,11 @@ class DecisionLayer {
   /// _vt_active: a WCT episode is open.
   bool get vtActive => _vtActive;
 
+  /// What app_reference.py _call traces as "held" (8-5): the hold on a rate
+  /// warning while a VF/VT alert or a WCT episode is open
+  /// (_shock_alert_open() or _vt_active, as _rate_step reads it).
+  bool get priorityHold => _shockAlertOpen() || _vtActive;
+
   static DecisionConfig _supported(DecisionConfig c) {
     String? off;
     if (c.ownBeatCheck) {

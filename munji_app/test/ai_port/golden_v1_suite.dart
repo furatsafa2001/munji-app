@@ -6,13 +6,13 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:flutter_litert/native.dart' show Interpreter;
 import 'package:flutter_test/flutter_test.dart' hide test;
+import 'package:munji_app/ai/ai_calls.dart';
 import 'package:munji_app/ai/ai_input.dart';
 import 'package:munji_app/ai/ai_signal.dart';
 import 'package:munji_app/ai/beat_segmenter.dart';
 import 'package:munji_app/ai/beat_windows.dart';
 import 'package:munji_app/ai/decision_layer.dart';
 import 'package:munji_app/ai/gate_frames.dart';
-import 'package:munji_app/ai/packet_stream.dart';
 import 'package:munji_app/ai/quality_gate.dart';
 import 'package:munji_app/ai/rhythm_net.dart';
 import 'package:munji_app/ai/shockable_net.dart';
@@ -23,6 +23,7 @@ import 'package:munji_app/ai/wide_baseline.dart';
 import 'package:munji_app/services/device_config.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
+import 'calls_check.dart';
 import 'comparator_check.dart';
 import 'golden_test_timeout.dart';
 import 'patch_on_check.dart';
@@ -992,11 +993,19 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
   }
 
   // 7-4: patch-on, which version 1 runs in AiSignal only: each case's
-  // packets to its timeline in order, one every PacketStream.periodS, with
-  // the app's models (app_golden.py answers: the reference on the packets'
-  // samples, no gap). Its record goes to port.json's patch_on and must be
-  // the golden file's in every key, tracker_template too (the SVT
-  // tracker's, 7-7b), within munji-ai's check.
+  // packets read by the app's parser (EcgPacket.unpack, AiInput.mvPerCount),
+  // their samples to the timeline in order, 8 at a time, with the lead
+  // status of lead_off_packets (AiTimeline.push, 8-5), with the app's
+  // models (app_golden.py answers: the reference on the packets' samples,
+  // 8 at a time with their lead status, no gap). Its record goes to
+  // port.json's patch_on and must be the golden file's in every key,
+  // tracker_template too (the SVT tracker's, 7-7b), within munji-ai's
+  // check.
+  //
+  // 7-7b and 8-5: the same run's fast_narrow rows and rate rows, and an
+  // AiCalls on it: the decision layer's calls, alerts (at included),
+  // recording requests and report, to port.json, each the golden file's as
+  // munji-ai's compare checks it (calls_check.dart callsDiffs).
   //
   // 7-5: the comparator's rows from the same run go to port.json's
   // comparator and must be the golden file's: the same rows, t and peaks,
@@ -1020,25 +1029,35 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
   final patchOnOf = <String, Map<String, Object?>>{};
   final comparatorOf = <String, List<Map<String, Object?>>>{};
   var maxDp = 0.0, againDp = 0.0;
+  var rateExempt = 0;
+  var rateMaxMean = 0.0;
   final callMs = <double>[], pairMs = <double>[], runMs = <double>[];
   final windowMs = <double>[];
   for (final c in cases) {
     final name = c['name'] as String;
 
-    test('patch_on through AiSignal (7-4): $name', () {
+    test('AiSignal and AiCalls (7-4, 7-5, 7-7b, 8-5): $name', () {
       final bytes = base64.decode(c['packets_b64'] as String);
-      final sig = AiSignal(models);
+      final offRuns = [
+        for (final r in c['lead_off_packets'] as List)
+          [(r as List)[0] as int, r[1] as int],
+      ];
+      final calls = AiCalls();
+      final sig = AiSignal(models, calls: calls);
       var k = 0;
       for (var at = 0; at < bytes.length; at += packetBytes) {
-        try {
-          sig.timeline.packet(
-              Uint8List.sublistView(
-                  bytes, at, math.min(at + packetBytes, bytes.length)),
-              k * PacketStream.periodS);
-          k++;
-        } on ArgumentError {
-          // a notification the parser refuses, as the case's test counts
-        }
+        final notification = Uint8List.sublistView(
+            bytes, at, math.min(at + packetBytes, bytes.length));
+        final u = notification.length == packetBytes
+            ? EcgPacket.unpack(notification)
+            : null;
+        // a notification the parser refuses, as the case's test counts
+        if (u == null) continue;
+        sig.timeline.push(
+            Float64List.fromList(
+                [for (final v in u.samples) v * AiInput.mvPerCount]),
+            leadOff: offRuns.any((r) => r[0] <= k && k < r[1]));
+        k++;
       }
       sig.finish();
       final expected = c['expected'] as Map;
@@ -1061,6 +1080,45 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
       maxDp = math.max(maxDp, d.maxDp);
       expect(d.diffs, isEmpty, reason: 'comparator');
       expect(rows.isEmpty, sig.tplWide == null, reason: 'rows and tplWide');
+
+      // 7-7b and 8-5: fast_narrow, rate and the decision layer's stages
+      port[name]!.addAll({
+        'fast_narrow': [
+          for (final r in sig.fastNarrowRows)
+            {
+              't': r.t,
+              'kind': r.kind,
+              'usable': r.usable,
+              'lead_off': r.leadOff,
+            },
+        ],
+        'rate': rateRows(sig.rateRows),
+        'calls': callRows(calls.calls),
+        // version 1's alert rows: [t, kind, severity, source, at]
+        'alerts': [for (final a in callAlertRows(calls)) a.sublist(0, 5)],
+        'recordings': recordingRows(calls.recordings),
+        'report': calls.report(),
+      });
+      final tol = golden['tolerances'] as Map;
+      final timeTol = (tol['time_s'] as num).toDouble();
+      final wantFn = (expected['fast_narrow'] as List).cast<Map>();
+      final gotFn = (port[name]!['fast_narrow'] as List).cast<Map>();
+      expect(
+          gotFn.length == wantFn.length &&
+              [
+                for (var j = 0; j < gotFn.length; j++)
+                  !goldenOff(wantFn[j]['t'], gotFn[j]['t'], timeTol) &&
+                      gotFn[j]['kind'] == wantFn[j]['kind'] &&
+                      gotFn[j]['usable'] == wantFn[j]['usable'] &&
+                      gotFn[j]['lead_off'] == wantFn[j]['lead_off'],
+              ].every((ok) => ok),
+          isTrue,
+          reason: 'fast_narrow: $gotFn, expected $wantFn');
+      final cd = callsDiffs(expected, port[name]!,
+          tol: timeTol, nearLine: (tol['near_line'] as num).toDouble());
+      rateExempt += cd.exempt;
+      if (cd.maxMean > rateMaxMean) rateMaxMean = cd.maxMean;
+      expect(cd.diffs, isEmpty, reason: 'the calls stages');
       // the time: each beat once, in its first window, as the cache does
       final tpl = sig.tplWide;
       if (tpl == null) return;
@@ -1180,6 +1238,23 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
     }
   });
 
+  callsSummary(
+    port,
+    cases,
+    title: 'calls: every case (8-5)',
+    table: _callsTableV1,
+    totals: (
+      calls: 5575,
+      held: 111,
+      byName: null,
+      alerts: 14,
+      recordings: 17,
+      cases: 17,
+    ),
+    rate: () => (exempt: rateExempt, maxMean: rateMaxMean),
+    only: only,
+  );
+
   test("the gate's inputs are numpy's, bit for bit (MUNJI_NUMPY_BLOCKS)", () {
     final dir = numpyBlocks!;
     final manifest = jsonDecode(File('$dir/manifest.json').readAsStringSync())
@@ -1237,6 +1312,57 @@ Map<String, Float64List> goldenV1Tests(GoldenV1Files files) {
           : false);
   return filteredOf;
 }
+
+/// 8-5 B: each case's alerts (kind, t, at), written before the first run
+/// (the golden file of munji-ai 4da96f1): version 2's for the first 13 cases
+/// and the 4 real ones, but synthetic/lead_off (no gap here: a lead off on
+/// the samples that came), check_patch at 130 (134) and 262 calls. Calls
+/// and recordings per case are not stated (null), only their totals.
+/// Result (19 December 2026): every case's alerts as here, synthetic/lead_off
+/// 262 calls, and the totals.
+const _callsTableV1 = <String, CallsExpected>{
+  'synthetic/clean': (calls: null, alerts: [], recordings: null),
+  'synthetic/vf':
+      (calls: null, alerts: [('VF/VT', 132.5, 136.5)], recordings: null),
+  'synthetic/af':
+      (calls: null, alerts: [('AF/AFL', 180.0, 184.0)], recordings: null),
+  'synthetic/asystole': (
+    calls: null,
+    alerts: [('pause', 125.0, 129.0), ('asystole', 127.5, 131.5)],
+    recordings: null,
+  ),
+  'synthetic/brady': (
+    calls: null,
+    alerts: [('sustained_bradycardia', 147.5, 164.0)],
+    recordings: null,
+  ),
+  'synthetic/profound': (
+    calls: null,
+    alerts: [
+      ('sustained_bradycardia', 142.5, 164.0),
+      ('profound_bradycardia', 147.5, 164.0),
+    ],
+    recordings: null,
+  ),
+  'synthetic/svt':
+      (calls: null, alerts: [('fast_narrow', 170.0, 176.5)], recordings: null),
+  'synthetic/svt_jitter': (calls: null, alerts: [], recordings: null),
+  'synthetic/pvc': (calls: null, alerts: [], recordings: null),
+  'synthetic/noise':
+      (calls: null, alerts: [('VF/VT', 135.0, 139.0)], recordings: null),
+  'synthetic/lead_off':
+      (calls: 262, alerts: [('check_patch', 130.0, 134.0)], recordings: null),
+  'synthetic/wct':
+      (calls: null, alerts: [('WCT', 157.112, 164.0)], recordings: null),
+  'synthetic/small':
+      (calls: null, alerts: [('small_signal', 40.0, 44.0)], recordings: null),
+  'cinc/a142s':
+      (calls: null, alerts: [('pause', 300.0, 300.0)], recordings: null),
+  'cinc/b124s':
+      (calls: null, alerts: [('AF/AFL', 75.0, 79.0)], recordings: null),
+  'cinc/a103l': (calls: null, alerts: [], recordings: null),
+  'fantasia/f1o02': (calls: null, alerts: [], recordings: null),
+};
 
 /// One beat window's row, as munji-ai's app_reference.py _beat_window and
 /// export/app_golden.py answers write it: t (the window's end, s), usable,

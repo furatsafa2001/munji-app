@@ -7,6 +7,8 @@ import 'package:munji_app/ai/fast_narrow.dart';
 import 'package:munji_app/ai/packet_stream.dart' show GapCause;
 import 'package:munji_app/ai/rate_rules.dart';
 
+import 'calls_check.dart' show alertRows;
+
 /// The decision layer's port against munji-ai's decision_golden_v2.json: each
 /// case's calls, in order, on a new DecisionLayer, with no model and no
 /// signal, and the alert rows of each call written to port_dl.json for
@@ -257,7 +259,7 @@ void main() {
             saveEcgSame++;
           }
         }
-        final r = got == null ? <List<Object?>>[] : _alertRows(got);
+        final r = got == null ? <List<Object?>>[] : alertRows(got);
         rows.add(r);
         if (got == null) continue;
         ported++;
@@ -642,7 +644,7 @@ List<List<Object?>> _beatsProbe(
   Set<double> unusable = const {},
 }) => [
   for (final t in _callTimes(end))
-    ..._alertRows(
+    ...alertRows(
       dl.onBeats(
         t,
         unusable.contains(t) ? const [] : _inWindow(beats, t),
@@ -658,7 +660,7 @@ List<List<Object?>> _templateProbe(
   double end,
 ) => [
   for (final t in _callTimes(end))
-    ..._alertRows(
+    ...alertRows(
       dl.onTemplateBeats(
         t,
         [for (final (bt, (un, pl)) in _inWindow(beats, t)) (bt, un, pl)],
@@ -1102,24 +1104,6 @@ void _onlyKnown(Map<String, Object?> kw, Set<String> known) {
 
 /// export/app_golden_v2.py _num: null is NaN.
 double _num(Object? v) => v == null ? double.nan : (v as num).toDouble();
-
-/// export/app_golden_v2.py alert_rows: [t, kind, severity, source, at,
-/// caregiver, advice, audience, cause], at null for the decision layer's
-/// own alerts.
-List<List<Object?>> _alertRows(List<Alert> alerts) => [
-  for (final a in alerts)
-    [
-      a.t,
-      a.kind,
-      a.severity,
-      a.source,
-      null,
-      a.evidence['caregiver'],
-      a.evidence['advice'],
-      a.evidence['audience'],
-      a.evidence['cause'],
-    ],
-];
 
 /// The rows as the checker compares them (_rows_no_at): at left out, t
 /// within 1e-6 s, every other field exactly.

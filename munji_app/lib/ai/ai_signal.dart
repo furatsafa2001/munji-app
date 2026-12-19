@@ -146,13 +146,60 @@ typedef FastNarrowRun = ({
   List<Map<String, Object?>>? trace,
 });
 
+/// What AiSignal hands on for the decision layer (8-5), each as soon as it
+/// is made, in app_reference.py's order, with [at]: the app's time (s) when
+/// it could have it (_at for a tick; the app's time for a stop; the end of
+/// the wear for finish). AiCalls (ai_calls.dart) makes the reference's calls
+/// from it.
+abstract interface class AiCallSink {
+  /// _patch_on's calls (on_patch_template, set_baseline): patch-on found
+  /// the patient's template at the tick ending at [t]; [record] has the QRS
+  /// size, P(wide) and the wide verdict.
+  void patchOn(double t, double at, PatchOnSearch record);
+
+  /// _beat_window and _beat_window_no_data's calls (on_beats,
+  /// on_template_beats, on_beat_check): the window's [row]; its
+  /// [comparator] row, when one was made (once tplWide exists); the beat
+  /// check's [update]; [leadOff] the lead status of the window
+  /// (_lead_off(s, E)), which on_template_beats takes.
+  void beatWindow(
+    double at,
+    BeatRow row,
+    ComparatorRow? comparator,
+    BeatUpdate update,
+    bool? leadOff,
+  );
+
+  /// _shockable's call (on_shockable): the window's [row] and the tick's
+  /// rate [report] (null when none, as rep).
+  void shockable(double at, ShockRow row, RateReport? report);
+
+  /// _rate and _rate_no_data's call (on_rate).
+  void rate(double at, RateRow row);
+
+  /// _fast_narrow_events' call (on_fast_narrow): one alert or report event
+  /// of the SVT tracker.
+  void fastNarrow(double at, FastNarrowRow row);
+
+  /// _rhythm's call (on_rhythm).
+  void rhythm(double at, RhythmRow row);
+
+  /// _take_recordings at the end of _tick and of stop.
+  void takeRecordings(double at);
+
+  /// The end of finish: on_beat_check with the beat check's [flush] and
+  /// flush, at [t] (the filtered signal's end, n / FS), then
+  /// _take_recordings.
+  void end(double t, double at, BeatUpdate flush);
+}
+
 /// The signal side of munji-ai's reference on the AI path's timeline:
 /// munji_ai/inference/app_reference.py AppReference (push, stop, missing,
-/// _resume, finish, _run_ticks, _tick, _gate_blocks, _usable, _lead_off,
-/// _no_data, _beat_window, _beat_window_no_data, _comparator, _shockable,
-/// _rate, _rate_no_data, _fast_narrow_events, _rhythm, _trim), section
-/// "Gaps and new measurements". It listens to its [timeline] and works as
-/// the samples come.
+/// _resume, finish, _run_ticks, _at, _tick, _gate_blocks, _usable,
+/// _lead_off, _no_data, _patch_on, _beat_window, _beat_window_no_data,
+/// _comparator, _shockable, _rate, _rate_no_data, _fast_narrow_events,
+/// _rhythm, _trim), section "Gaps and new measurements". It listens to its
+/// [timeline] and works as the samples come.
 ///
 /// - The filter: the samples go through a [StreamFilter] as they come. When
 ///   they stop, it is flushed (its last samples are final then); missing
@@ -228,16 +275,30 @@ typedef FastNarrowRun = ({
 ///   the SVT tracker: a StateError if one would.
 /// - The timeline's mark_lead_off check: samples a tick has read already
 ///   cannot be marked (a StateError), as app_reference.py.
+/// - The decision layer's calls (8-5, _at, _call, _take_recordings): with
+///   [calls], each row the decision layer reads is handed on as soon as it
+///   is made, in the reference's order, with the app's time of it. Each
+///   tick: patch-on found, the beat window (its row, its comparator row,
+///   the beat check's update and its lead status), ShockableNet with the
+///   tick's rate report, the rate row, each SVT tracker row, RhythmNet,
+///   then the recording requests. A tick's time is _at: the app's time when
+///   the filter let the window's last sample be final (its 125-sample
+///   block's end plus the look-ahead), or when it counted it missing. A
+///   stop hands on the tracker's last rows and the recording requests at
+///   the app's time; finish hands on the tracker's last rows (unless the
+///   samples had stopped) and the end (the beat check's flush) at the end
+///   of the wear. With no [calls], nothing is handed on and the rows are
+///   the same.
 ///
-/// Not here: the calls to the decision layer (patch-on's on_patch_template
-/// and set_baseline, on_rate, on_beat_check, on_template_beats and
-/// on_fast_narrow come with the calls stage) and the decision layer; the
-/// app's clock (it waits for the engineer's test, stage 2b); trimming the
-/// wear for live data: the whole wear is kept, as the reference keeps it
-/// (only the comparator's beats are trimmed, _trim).
+/// Not here: the decision layer (AiCalls, ai_calls.dart, makes its calls
+/// from [calls]); the app's clock (it waits for the engineer's test, stage
+/// 2b); trimming the wear for live data: the whole wear is kept, as the
+/// reference keeps it (only the comparator's beats are trimmed, _trim).
 class AiSignal implements TimelineListener {
   /// [traceFastNarrow]: give each SVT tracker a trace ([fastNarrowRuns]).
-  AiSignal(this.models, {this.traceFastNarrow = false}) {
+  /// [calls]: where the decision layer's inputs go (8-5); none, and nothing
+  /// is handed on.
+  AiSignal(this.models, {this.traceFastNarrow = false, this.calls}) {
     _newTracker(0, null);
   }
 
@@ -245,6 +306,9 @@ class AiSignal implements TimelineListener {
 
   /// Each SVT tracker gets a trace (FastNarrowTracker's trace).
   final bool traceFastNarrow;
+
+  /// Where the decision layer's inputs go, each with its time (8-5).
+  final AiCallSink? calls;
 
   /// The Bluetooth timeline this signal side listens to.
   late final AiTimeline timeline = AiTimeline(listener: this);
@@ -353,9 +417,12 @@ class AiSignal implements TimelineListener {
     if (_finished) return;
     if (!timeline.stopped) _append(_filter.flush());
     _runTicks();
+    final at = math.max(timeline.now, timeline.samples) / fs;
     // stopped: the tracker ended at the gap (samplesStopped), none came since
-    if (!timeline.stopped) _endTracker();
-    beatChecks.add(_track.flush(filtered));
+    if (!timeline.stopped) _endTracker(at);
+    final flush = _track.flush(filtered);
+    beatChecks.add(flush);
+    calls?.end(_xn / fs, at, flush);
     _finished = true;
   }
 
@@ -373,7 +440,9 @@ class AiSignal implements TimelineListener {
   void samplesStopped() {
     _append(_filter.flush());
     _runTicks(); // timeline.stopped is true already: they push nothing
-    _endTracker();
+    final at = timeline.now / fs; // the timeline has the stop's now already
+    _endTracker(at);
+    calls?.takeRecordings(at);
   }
 
   @override
@@ -444,26 +513,42 @@ class AiSignal implements TimelineListener {
 
   void _tick(int e) {
     final flags = timeline.flags;
+    final at = _at(e, flags);
     _gateBlocks(e, flags);
-    _patchOn(e, flags);
+    _patchOn(e, flags, at);
     if (e >= beatSamples && (e - beatSamples) % beatStride == 0) {
-      _beatWindow(e - beatSamples, e, flags);
+      _beatWindow(e - beatSamples, e, flags, at);
     }
     final rateGap = e >= rateSamples ? noData(flags, e - rateSamples, e) : null;
     final report = e >= rateSamples && rateGap == null
         ? analyse(_window(e - rateSamples, e), pWave: pWave)
         : null;
     if (e >= shockSamples && (e - shockSamples) % shockStride == 0) {
-      _shockable(e - shockSamples, e, flags);
+      _shockable(e - shockSamples, e, flags, report, at);
     }
-    if (e >= rateSamples) _rate(e - rateSamples, e, flags, report, rateGap);
+    if (e >= rateSamples) {
+      _rate(e - rateSamples, e, flags, report, rateGap, at);
+    }
     if (!timeline.stopped && e > _fnPushed) {
-      _fastNarrowEvents(_pushTracker(e));
+      _fastNarrowEvents(_pushTracker(e), at);
     }
     if (e >= rhythmSamples && (e - rhythmSamples) % rhythmStride == 0) {
-      _rhythm(e - rhythmSamples, e, flags);
+      _rhythm(e - rhythmSamples, e, flags, at);
     }
+    calls?.takeRecordings(at);
     _trim(e);
+  }
+
+  /// _at: the app's time (s) when the raw signal let sample [e] - 1 be
+  /// final: its block's end plus the filter's look-ahead, or the app's time
+  /// when that is later than it (the filter's last blocks, flushed); a
+  /// missing sample is known when it is counted (the app's time).
+  double _at(int e, Int8List flags) {
+    if (flags[e - 1] >= 2) return timeline.now / fs;
+    const block = StreamFilter.blockSamples;
+    final blockEnd = ((e - 1) ~/ block + 1) * block;
+    return math.min(blockEnd + StreamFilter.lookaheadSamples, timeline.now) /
+        fs;
   }
 
   void _gateBlocks(int e, Int8List flags) {
@@ -479,8 +564,8 @@ class AiSignal implements TimelineListener {
     }
   }
 
-  /// _patch_on, up to the decision layer's calls.
-  void _patchOn(int e, Int8List flags) {
+  /// _patch_on: the search, and its calls once it finds the template.
+  void _patchOn(int e, Int8List flags, double at) {
     final found = patchOn.tick(
       e,
       filtered,
@@ -490,14 +575,15 @@ class AiSignal implements TimelineListener {
     if (found == null) return;
     tplWide = found.wide;
     pWave = found.pWave;
+    calls?.patchOn(e / fs, at, patchOn);
   }
 
-  void _beatWindow(int s, int e, Int8List flags) {
+  void _beatWindow(int s, int e, Int8List flags, double at) {
     final gap = noData(flags, s, e);
     final judged = BeatPost.judge(_p5, s, e);
     final mean = _orNull(judged.mean);
     if (gap != null) {
-      beatRows.add((
+      final BeatRow row = (
         t: e / fs,
         start: s,
         end: e,
@@ -506,17 +592,16 @@ class AiSignal implements TimelineListener {
         mean: mean,
         margin: null,
         noData: gap,
-      ));
+      );
+      beatRows.add(row);
+      ComparatorRow? cmp;
       if (tplWide != null) {
-        comparatorRows.add((
-          t: e / fs,
-          start: s,
-          end: e,
-          beats: const [],
-          noData: gap,
-        ));
+        cmp = (t: e / fs, start: s, end: e, beats: const [], noData: gap);
+        comparatorRows.add(cmp);
       }
-      beatChecks.add(_track.addWindow(_window(0, e), s, false, const []));
+      final update = _track.addWindow(_window(0, e), s, false, const []);
+      beatChecks.add(update);
+      calls?.beatWindow(at, row, cmp, update, leadOff(flags, s, e));
       return;
     }
     var beats = <(int, String)>[];
@@ -531,7 +616,7 @@ class AiSignal implements TimelineListener {
       ];
       margin = BeatPost.margin(probs);
     }
-    beatRows.add((
+    final BeatRow row = (
       t: e / fs,
       start: s,
       end: e,
@@ -540,22 +625,24 @@ class AiSignal implements TimelineListener {
       mean: mean,
       margin: margin,
       noData: null,
-    ));
-    if (tplWide != null) _comparator(s, e, flags);
-    beatChecks.add(
-      _track.addWindow(_window(0, e), s, judged.usable, [
-        for (final b in beats) b.$1,
-      ]),
     );
+    beatRows.add(row);
+    final cmp = tplWide != null ? _comparator(s, e, flags) : null;
+    final update = _track.addWindow(_window(0, e), s, judged.usable, [
+      for (final b in beats) b.$1,
+    ]);
+    beatChecks.add(update);
+    calls?.beatWindow(at, row, cmp, update, leadOff(flags, s, e));
   }
 
-  void _shockable(int s, int e, Int8List flags) {
+  /// _shockable: [report] the tick's rate report, handed on with it.
+  void _shockable(int s, int e, Int8List flags, RateReport? report, double at) {
     final gap = noData(flags, s, e);
     final lead = leadOff(flags, s, e);
     final judged = BeatPost.judge(_p5, s, e, line: BeatPost.rhythmLine);
     final mean = _orNull(judged.mean);
     if (gap != null) {
-      shockRows.add((
+      final ShockRow row = (
         t: e / fs,
         start: s,
         end: e,
@@ -565,7 +652,9 @@ class AiSignal implements TimelineListener {
         leadOff: lead,
         mean: mean,
         noData: gap,
-      ));
+      );
+      shockRows.add(row);
+      calls?.shockable(at, row, report);
       return;
     }
     final x = _window(s, e);
@@ -576,7 +665,7 @@ class AiSignal implements TimelineListener {
       _finite(z, 'the namer');
       pVt = models.pVt(z);
     }
-    shockRows.add((
+    final ShockRow row = (
       t: e / fs,
       start: s,
       end: e,
@@ -586,16 +675,25 @@ class AiSignal implements TimelineListener {
       leadOff: lead,
       mean: mean,
       noData: null,
-    ));
+    );
+    shockRows.add(row);
+    calls?.shockable(at, row, report);
   }
 
   /// _rate and _rate_no_data: [report] made by _tick, null when [gap].
-  void _rate(int s, int e, Int8List flags, RateReport? report, GapCause? gap) {
+  void _rate(
+    int s,
+    int e,
+    Int8List flags,
+    RateReport? report,
+    GapCause? gap,
+    double at,
+  ) {
     final judged = BeatPost.judge(_p5, s, e, line: BeatPost.rhythmLine);
     final usable = gap == null && judged.usable;
     final lead = leadOff(flags, s, e);
     _rateWin[e] = (usable, lead);
-    rateRows.add((
+    final RateRow row = (
       t: e / fs,
       start: s,
       end: e,
@@ -605,8 +703,10 @@ class AiSignal implements TimelineListener {
       report: report,
       pWave: pWave != null,
       noData: gap,
-    ));
+    );
+    rateRows.add(row);
     if (report != null) _addPeaks(s, e, report.peaks);
+    calls?.rate(at, row);
   }
 
   // ------------------------------------------------------- the SVT tracker
@@ -637,17 +737,17 @@ class AiSignal implements TimelineListener {
   }
 
   /// stop and finish: the tracker gets the rest of the filtered signal and
-  /// finishes.
-  void _endTracker() {
+  /// finishes; its rows are handed on at [at].
+  void _endTracker(double at) {
     final events = _pushTracker(_xn)..addAll(_tracker.finish());
-    _fastNarrowEvents(events);
+    _fastNarrowEvents(events, at);
   }
 
-  /// _fast_narrow_events, up to the decision layer's call: each event's t
-  /// moved to the timeline; a "template" event sets the measurement's
-  /// tracker template, an "alert" or "report" event is a row with the rate
-  /// window ending at its time (a StateError if there is none).
-  void _fastNarrowEvents(List<FastNarrowEvent> events) {
+  /// _fast_narrow_events: each event's t moved to the timeline; a
+  /// "template" event sets the measurement's tracker template, an "alert"
+  /// or "report" event is a row with the rate window ending at its time (a
+  /// StateError if there is none), handed on at [at].
+  void _fastNarrowEvents(List<FastNarrowEvent> events, double at) {
     final off = _fnStart / fs;
     for (final ev in events) {
       final e = off == 0 ? ev : FastNarrowEvent(ev.kind, ev.t + off, ev.info);
@@ -666,13 +766,15 @@ class AiSignal implements TimelineListener {
           'no rate window ends at ${e.t} s for the SVT tracker\'s ${e.kind}',
         );
       }
-      fastNarrowRows.add((
+      final FastNarrowRow row = (
         t: e.t,
         kind: e.kind,
         usable: w.$1,
         leadOff: w.$2,
         event: e,
-      ));
+      );
+      fastNarrowRows.add(row);
+      calls?.fastNarrow(at, row);
     }
   }
 
@@ -694,8 +796,8 @@ class AiSignal implements TimelineListener {
 
   /// _comparator: the stream's beats in [s, e) whose cut is in the signal
   /// so far with every sample, in the stream's order, against [tplWide]; a
-  /// beat run before keeps its answer (_cmp).
-  void _comparator(int s, int e, Int8List flags) {
+  /// beat run before keeps its answer (_cmp). Its row.
+  ComparatorRow _comparator(int s, int e, Int8List flags) {
     final tpl = tplWide!;
     final beats = <ComparatorBeat>[];
     for (final b in _stream) {
@@ -712,13 +814,15 @@ class AiSignal implements TimelineListener {
         plausible: ok,
       ));
     }
-    comparatorRows.add((
+    final ComparatorRow row = (
       t: e / fs,
       start: s,
       end: e,
       beats: beats,
       noData: null,
-    ));
+    );
+    comparatorRows.add(row);
+    return row;
   }
 
   /// One beat's cut against the wide template: P(ventricular), its input
@@ -742,7 +846,7 @@ class AiSignal implements TimelineListener {
     }
   }
 
-  void _rhythm(int s, int e, Int8List flags) {
+  void _rhythm(int s, int e, Int8List flags, double at) {
     final gap = noData(flags, s, e);
     final lead = leadOff(flags, s, e);
     final judged = BeatPost.judge(_p5, s, e, line: BeatPost.rhythmLine);
@@ -751,7 +855,7 @@ class AiSignal implements TimelineListener {
     if (gap == null) {
       p = Float32List.fromList(models.rhythm(_input(_window(s, e), 'rhythm')));
     }
-    rhythmRows.add((
+    final RhythmRow row = (
       t: e / fs,
       start: s,
       end: e,
@@ -760,7 +864,9 @@ class AiSignal implements TimelineListener {
       leadOff: lead,
       mean: mean,
       noData: gap,
-    ));
+    );
+    rhythmRows.add(row);
+    calls?.rhythm(at, row);
   }
 
   // ------------------------------------------------------------ helpers
