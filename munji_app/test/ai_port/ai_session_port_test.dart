@@ -78,6 +78,12 @@ import 'golden_v2_feed.dart' show GoldenEvent, feedEvents, goldenEventList;
 /// 17.1 s, C 18.1 s in all (the first run, before the decision: 17.1 s
 /// and 17.2 s). D: "the beat model did not build: Invalid argument(s):
 /// Unable to create model from buffer", no worker left.
+///
+/// L2b (19 December 2026): the client now starts each session with an
+/// AiSessionStart and reports a failure with an AiSessionFailed (in place
+/// of AiWorkerFailed, which L2b removed). C ignores the AiSessionStart at
+/// the head of the outputs, and expects no AiSessionFailed; all else as
+/// above.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized(); // rootBundle, for the bytes
   final v2File = File(
@@ -339,9 +345,11 @@ void main() {
           'C $name: ${got.length} outputs; B ${mine.seconds.toStringAsFixed(2)}'
           ' s, C ${seconds.toStringAsFixed(2)} s',
         );
-        expect(got.whereType<AiWorkerFailed>(), isEmpty);
+        // L2b: the AiSessionStart at the head is not the session's
+        expect(got.first, isA<AiSessionStart>());
+        expect(got.whereType<AiSessionFailed>(), isEmpty);
         expect(
-          _diff([for (final o in got) _canonOut(o)], mine.outputs),
+          _diff([for (final o in got.skip(1)) _canonOut(o)], mine.outputs),
           isNull,
         );
         expect(AiWorkerClient.running, 0);
@@ -390,7 +398,17 @@ List<Object?> _canonOut(AiOutput o) => switch (o) {
     _canon(o.counts),
   ],
   AiReportOut() => ['report', o.kind, o.at, o.json],
-  AiWorkerFailed() => ['failed', o.message],
+  AiSessionStart() => ['start', o.session, o.t],
+  AiSessionFailed() => [
+    'failed',
+    o.session,
+    o.t,
+    o.cause,
+    o.message,
+    o.stack,
+    _canon(o.state),
+  ],
+  AiNoticeOut() => ['notice', _canon(o.alert), o.t],
 };
 
 /// Each value's bits; NaN as 'NaN' (NaN with NaN).
