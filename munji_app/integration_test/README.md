@@ -217,3 +217,78 @@ and for each mode `run.log`, `port.json`, `port_v2.json`, `timing.json`,
   `/sdcard/Android/data` (step 5 says why).
 - **A test times out.** Each test may take up to 30 minutes on the phone;
   send the log as it is.
+
+## The AI service on the phone (L3)
+
+`ai_service_device_test.dart` runs the AI service (`AiService`) on the
+phone, with no patch: the golden file's 26 cases through it with the
+test's clock (the same test as the computer's
+`test/ai_port/ai_service_port_test.dart`), then synthetic/vf in real time
+(about 5 minutes). It needs only `app_reference_golden_v2.json` in the
+phone's folder; the models are the app's own. It writes
+`ai_service.json` there: each case's alerts and final report, to compare
+with the computer's.
+
+Steps 1 to 3 above first (the Mac, USB debugging, the folders).
+
+1. The computer's run, which writes `build/ai_port/ai_service.json`:
+
+   ```sh
+   cd "$MUNJI_APP"
+   flutter test test/ai_port/ai_service_port_test.dart
+   ```
+
+   Its last line must say `+29: All tests passed!`.
+
+2. Check that the golden file is on the phone (it is, if step 5 was done
+   and the app was not uninstalled since):
+
+   ```sh
+   adb shell run-as co.munji.munji_app ls -l files/golden/app_reference_golden_v2.json
+   ```
+
+   If it says "No such file", push it:
+
+   ```sh
+   adb shell run-as co.munji.munji_app mkdir -p files/golden
+   cd "$MUNJI_AI/exports"
+   adb push app_reference_golden_v2.json /data/local/tmp/ && adb shell "cat /data/local/tmp/app_reference_golden_v2.json | run-as co.munji.munji_app sh -c 'cat > files/golden/app_reference_golden_v2.json'" && adb shell rm /data/local/tmp/app_reference_golden_v2.json
+   ```
+
+   If it says "unknown package" or "not debuggable", the app is not
+   installed: run step 3 below once (it installs the app and stops at the
+   first test, `the golden file is in MUNJI_DEVICE_DIR`, as in step 4),
+   then push the file as above.
+
+3. Keep the screen on while the phone is on USB, then run (profile, about
+   10 minutes; leave the phone on the app's page, unlocked):
+
+   ```sh
+   adb shell svc power stayon usb
+   mkdir -p "$OUT/l3"
+   cd "$MUNJI_APP"
+   flutter drive --profile --keep-app-running --driver=test_driver/integration_test.dart --target=integration_test/ai_service_device_test.dart --dart-define=MUNJI_DEVICE_DIR=$PHONE_DIR 2>&1 | tee "$OUT/l3/run.log"
+   ```
+
+   The app's last `I/flutter` line must say `+32: All tests passed!`, with
+   no failure count (step 4 says why the driver's line is not enough).
+   `flutter drive` counts 32: the 29 tests and the 3 `setUpAll` and
+   `tearDownAll`.
+
+4. The results off the phone, compared with the computer's, then the
+   screen setting back:
+
+   ```sh
+   adb exec-out run-as co.munji.munji_app cat files/golden/ai_service.json > "$OUT/l3/ai_service.json"
+   ls -l "$OUT/l3"
+   cmp "$OUT/l3/ai_service.json" "$MUNJI_APP/build/ai_port/ai_service.json" && echo "the phone's alerts and final reports are the computer's"
+   grep -E "C: |F2: " "$OUT/l3/run.log"
+   adb shell svc power stayon false
+   ```
+
+   `ai_service.json` may not be 0 bytes. The `cmp` line must print `the
+   phone's alerts and final reports are the computer's`; if it says the
+   files differ, send both.
+
+5. Send the `l3` folder in `munji_device` (`run.log` and
+   `ai_service.json`), with the lines step 4 printed.

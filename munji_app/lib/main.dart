@@ -121,6 +121,7 @@ class _MunjiAppState extends State<MunjiApp> {
             MunjiDevice.hourly.stop();
             MunjiDevice.registry.stop();
             BackgroundMonitor.stop();
+            MunjiDevice.stopAi();
             return SignInScreen(
               isArabic: _isArabic,
               onLocaleChanged: _onLocaleChanged,
