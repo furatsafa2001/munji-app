@@ -89,6 +89,7 @@ class AiService with WidgetsBindingObserver implements BleEventSink {
 
   /// What the AI hands out, in order, as the worker client gives it
   /// ([AiWorkerClient.outputs]); broadcast. It closes when monitoring ends.
+  /// In the app, use `MunjiDevice.aiOutputs`.
   late final Stream<AiOutput> outputs = _client.outputs.asBroadcastStream();
 
   /// The wall time of [serviceT]: the wall time at start plus it. For
@@ -181,4 +182,86 @@ class AiService with WidgetsBindingObserver implements BleEventSink {
     _send();
     _client.snapshot();
   }
+}
+
+/// One output of the AI and the wall time it stands for.
+final class AiReceived {
+  const AiReceived(this.output, this.wall);
+  final AiOutput output;
+  final DateTime wall;
+}
+
+/// The AI's outputs for the app's whole life (L3.1): one stream that never
+/// changes and never closes, fed by each [AiService] in turn ([attach]),
+/// each output with its wall time ([AiReceived]).
+///
+/// The wall time: AiService.wallOf of the output's serviceT (an alert, a
+/// strip, a report, a health), or of its t (a session's start or failure,
+/// a notice). A report made before its session's first packet has no
+/// serviceT (the project owner's decision, L3.1: not a bug): it gets the
+/// wall of the last time this attach saw (at least its session's start),
+/// or wallOf(0) if none. An alert, a strip or a health with none is a bug:
+/// an assert, and in release the same wall, logged.
+///
+/// While nobody listens, an [AiHealthOut] is dropped (a status snapshot:
+/// the next one replaces it); every other output waits in memory until the
+/// listener comes. After that, health goes through like the rest.
+class AiHub {
+  final StreamController<AiReceived> _controller = StreamController();
+
+  /// The [AiHealthOut]s dropped while nobody listened (for the tests).
+  @visibleForTesting
+  int droppedHealth = 0;
+
+  /// One listener for the life of the hub: a second listen throws
+  /// StateError (a single-subscription stream's own rule). It never closes.
+  Stream<AiReceived> get stream => _controller.stream;
+
+  /// Listens to [outputs] at once and forwards each output, in order, with
+  /// its wall time from [wallOf]. Completes when [outputs] is done; the hub
+  /// stays open. An error on [outputs] is logged, not forwarded (the worker
+  /// client sends none; a guard). Two attaches may overlap: each forwards
+  /// its own outputs as they come, with no order between them.
+  Future<void> attach(
+    Stream<AiOutput> outputs,
+    DateTime Function(double serviceT) wallOf,
+  ) {
+    final done = Completer<void>();
+    double? last; // the last output's own time
+    outputs.listen(
+      (o) {
+        final own = _timeOf(o);
+        final double t;
+        if (own != null) {
+          t = last = own;
+        } else {
+          assert(o is AiReportOut, 'an AI output with no serviceT: $o');
+          if (o is! AiReportOut) {
+            debugPrint('[ai] ${o.runtimeType} with no serviceT: the last wall');
+          }
+          t = last ?? 0;
+        }
+        if (o is AiHealthOut && !_controller.hasListener) {
+          droppedHealth++;
+          return;
+        }
+        _controller.add(AiReceived(o, wallOf(t)));
+      },
+      onError: (Object e, StackTrace s) =>
+          debugPrint('[ai] an error on the AI outputs, not forwarded: $e'),
+      onDone: done.complete,
+    );
+    return done.future;
+  }
+
+  /// The output's own time: its serviceT, or its t.
+  static double? _timeOf(AiOutput o) => switch (o) {
+    AiAlertOut(:final serviceT) => serviceT,
+    AiStripOut(:final serviceT) => serviceT,
+    AiReportOut(:final serviceT) => serviceT,
+    AiHealthOut(:final serviceT) => serviceT,
+    AiSessionStart(:final t) => t,
+    AiSessionFailed(:final t) => t,
+    AiNoticeOut(:final t) => t,
+  };
 }

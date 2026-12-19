@@ -303,6 +303,20 @@ class MunjiDevice {
   static AiService? _ai;
   static Future<void>? _aiStart;
   static Future<void>? _aiStop;
+  static final AiHub _aiHub = AiHub();
+  static Future<void>? _aiAttach;
+
+  /// The AI's outputs for the app's whole life, across every stop and
+  /// start, each with its wall time.
+  ///
+  /// One listener only: the outbox service, listening before [startAi];
+  /// screens read the outbox, not this.
+  ///
+  /// Nothing is lost before that listener comes, except [AiHealthOut]; the
+  /// rest waits in memory until then.
+  ///
+  /// It never closes.
+  static Stream<AiReceived> get aiOutputs => _aiHub.stream;
 
   /// The AI on the patch (L3) while monitoring runs, or null: not started,
   /// not the real patch, or it failed to start.
@@ -319,6 +333,7 @@ class MunjiDevice {
       await _aiStop; // the last one's stop first
       try {
         _ai = await AiService.start(device);
+        _aiAttach = _aiHub.attach(_ai!.outputs, _ai!.wallOf);
       } catch (e) {
         debugPrint('[ai] the AI did not start, monitoring goes on: $e');
       }
@@ -334,8 +349,11 @@ class MunjiDevice {
     return _aiStop = () async {
       await start;
       final ai = _ai;
+      final attach = _aiAttach; // that same start's
       _ai = null;
+      _aiAttach = null;
       await ai?.stop();
+      await attach; // the hub has its last output (the final report)
     }();
   }
 
