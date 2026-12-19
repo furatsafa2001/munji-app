@@ -95,6 +95,13 @@ class AiTimeline {
   /// samples.
   void clock(double t) => _feed(const [], t);
 
+  /// Samples given as samples, all with the lead status [leadOff] (null:
+  /// not reported), as app_reference.py push(raw, lead_off): onto the
+  /// timeline as they are, not through [stream] (8-5: a recording run as
+  /// export/app_golden.py's version 1 runs it, with no gap). A timeline is
+  /// fed this way or through the Bluetooth events above, not both.
+  void push(Float64List mv, {bool? leadOff}) => _push(mv, leadOff);
+
   // ------------------------------------------------------------ PhoneRun
   void _feed(List<StreamItem> items, double t) {
     for (final it in items) {

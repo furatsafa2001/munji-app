@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart' hide test;
+import 'package:munji_app/ai/ai_calls.dart';
 import 'package:munji_app/ai/ai_input.dart';
 import 'package:munji_app/ai/ai_signal.dart';
 import 'package:munji_app/ai/beat_segmenter.dart';
@@ -17,6 +18,7 @@ import 'package:munji_app/ai/vfvt_namer.dart';
 import 'package:munji_app/ai/wide_baseline.dart';
 import 'package:munji_app/services/device_config.dart';
 
+import 'calls_check.dart';
 import 'comparator_check.dart';
 import 'golden_test_timeout.dart';
 import 'patch_on_check.dart';
@@ -121,6 +123,10 @@ void goldenV2Tests(GoldenV2Files files) {
   var notFinite = 0;
   var comparatorInputs = 0;
   var comparatorMaxDp = 0.0;
+  // 8-5: the rate rows' usable left out near the line, and the largest
+  // |mean - the golden's|
+  var rateExempt = 0;
+  var rateMaxMean = 0.0;
   void seen(List<double> x) {
     inputs++;
     if (x.any((v) => !v.isFinite)) notFinite++;
@@ -208,7 +214,8 @@ void goldenV2Tests(GoldenV2Files files) {
         input['events'] as List,
       );
       final inputsBefore = inputs, notFiniteBefore = notFinite;
-      final sig = AiSignal(models);
+      final calls = AiCalls();
+      final sig = AiSignal(models, calls: calls);
       final tl = sig.timeline;
       var refused = 0;
       for (final e in events) {
@@ -312,6 +319,13 @@ void goldenV2Tests(GoldenV2Files files) {
               'lead_off': r.leadOff,
             },
         ],
+        // 8-5: the rate rows, and the decision layer's calls, alerts (with
+        // the app's time, at), recording requests and report
+        'rate': rateRows(sig.rateRows),
+        'calls': callRows(calls.calls),
+        'alerts': callAlertRows(calls),
+        'recordings': recordingRows(calls.recordings),
+        'report': calls.report(),
       };
 
       final expected = (c['expected'] as Map)['decoded'] as Map;
@@ -573,8 +587,32 @@ void goldenV2Tests(GoldenV2Files files) {
             'row $k: ${gotFn[k]}, expected ${wantFn[k]}',
       ];
       expect(fnBad, isEmpty, reason: 'fast_narrow');
+      // 14. the decision layer's calls (8-5), as munji-ai's compare: calls,
+      //     recordings and report within its time_s (_close); alerts, t and
+      //     at within it, the rest the same; rate, t and mean within it,
+      //     the decisions the same, usable left out near the line
+      final cd = callsDiffs(
+        c['expected'] as Map,
+        port[name]!,
+        tol: timeTol,
+        nearLine: ((golden['tolerances'] as Map)['near_line'] as num)
+            .toDouble(),
+      );
+      rateExempt += cd.exempt;
+      if (cd.maxMean > rateMaxMean) rateMaxMean = cd.maxMean;
+      expect(cd.diffs, isEmpty, reason: 'the calls stages');
     });
   }
+
+  callsSummary(
+    port,
+    cases,
+    title: 'calls: every case (8-5)',
+    table: _callsTable,
+    totals: _callsTotals,
+    rate: () => (exempt: rateExempt, maxMean: rateMaxMean),
+    only: only,
+  );
 
   test('fast_narrow: the rows of every case (7-7b)', () {
     final rows = <String, int>{};
@@ -680,6 +718,129 @@ void goldenV2Tests(GoldenV2Files files) {
     }
   });
 }
+
+/// 8-5 A: each case's calls, alerts (kind, t, at) and recording requests,
+/// written before the first run (the golden file of munji-ai 4da96f1).
+/// Result (19 December 2026): every case as here, and the totals.
+const _callsTable = <String, CallsExpected>{
+  'synthetic/clean': (calls: 332, alerts: [], recordings: 0),
+  'synthetic/vf': (
+    calls: 332,
+    alerts: [('VF/VT', 132.5, 136.5)],
+    recordings: 1,
+  ),
+  'synthetic/af': (
+    calls: 635,
+    alerts: [('AF/AFL', 180.0, 184.0)],
+    recordings: 0,
+  ),
+  'synthetic/asystole': (
+    calls: 215,
+    alerts: [('pause', 125.0, 129.0), ('asystole', 127.5, 131.5)],
+    recordings: 1,
+  ),
+  'synthetic/brady': (
+    calls: 355,
+    alerts: [('sustained_bradycardia', 147.5, 164.0)],
+    recordings: 1,
+  ),
+  'synthetic/profound': (
+    calls: 355,
+    alerts: [
+      ('sustained_bradycardia', 142.5, 164.0),
+      ('profound_bradycardia', 147.5, 164.0),
+    ],
+    recordings: 2,
+  ),
+  'synthetic/svt': (
+    calls: 363,
+    alerts: [('fast_narrow', 170.0, 176.5)],
+    recordings: 2,
+  ),
+  'synthetic/svt_jitter': (calls: 362, alerts: [], recordings: 1),
+  'synthetic/pvc': (calls: 402, alerts: [], recordings: 3),
+  'synthetic/noise': (
+    calls: 285,
+    alerts: [('VF/VT', 135.0, 139.0)],
+    recordings: 1,
+  ),
+  'synthetic/lead_off': (
+    calls: 260,
+    alerts: [('check_patch', 127.5, 130.0)],
+    recordings: 0,
+  ),
+  'synthetic/wct': (
+    calls: 285,
+    alerts: [('WCT', 157.112, 164.0)],
+    recordings: 3,
+  ),
+  'synthetic/small': (
+    calls: 122,
+    alerts: [('small_signal', 40.0, 44.0)],
+    recordings: 0,
+  ),
+  'gap/packet_lost': (calls: 332, alerts: [], recordings: 0),
+  'gap/link_down': (
+    calls: 332,
+    alerts: [('check_patch', 110.0, 112.5)],
+    recordings: 0,
+  ),
+  'gap/lead_off': (
+    calls: 330,
+    alerts: [('check_patch', 107.5, 110.0)],
+    recordings: 0,
+  ),
+  'gap/lead_off_while_down': (
+    calls: 331,
+    alerts: [('check_patch', 110.0, 112.5)],
+    recordings: 0,
+  ),
+  'gap/restart': (
+    calls: 330,
+    alerts: [('check_patch', 110.0, 112.5)],
+    recordings: 0,
+  ),
+  'gap/charging': (calls: 331, alerts: [], recordings: 0),
+  'cinc/a142s': (calls: 303, alerts: [('pause', 300.0, 300.0)], recordings: 2),
+  'cinc/b124s': (calls: 332, alerts: [('AF/AFL', 75.0, 79.0)], recordings: 0),
+  'cinc/a103l': (calls: 303, alerts: [], recordings: 0),
+  'fantasia/f1o02': (calls: 332, alerts: [], recordings: 0),
+  'cinc/t106s': (calls: 303, alerts: [('AF/AFL', 75.0, 79.0)], recordings: 1),
+  'cinc/v131l': (calls: 332, alerts: [], recordings: 1),
+  'cinc/f450s': (
+    calls: 332,
+    alerts: [
+      ('small_signal', 40.0, 44.0),
+      ('pause', 40.0, 44.0),
+      ('asystole', 47.5, 51.5),
+      ('profound_bradycardia', 72.5, 94.0),
+      ('profound_bradycardia', 127.5, 144.0),
+      ('VF/VT', 290.0, 294.0),
+    ],
+    recordings: 7,
+  ),
+};
+
+/// 8-5 A: the totals over the 26 cases, written before the first run.
+const _callsTotals = (
+  calls: 8526,
+  held: 119,
+  byName: {
+    'on_shockable': 3092,
+    'on_rate': 2728,
+    'on_beat_check': 778,
+    'on_beats': 752,
+    'on_template_beats': 601,
+    'on_rhythm': 490,
+    'on_patch_template': 28,
+    'set_baseline': 28,
+    'flush': 26,
+    'on_fast_narrow': 3,
+  },
+  alerts: 25,
+  recordings: 26,
+  cases: 26,
+);
 
 /// munji-ai's tests/test_ble_stream.py, check by check: the same names, the
 /// same steps.
