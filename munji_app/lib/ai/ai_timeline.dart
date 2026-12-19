@@ -106,6 +106,15 @@ class AiTimeline {
     return Int8List.sublistView(_flags, start - _base, end - _base);
   }
 
+  /// Samples [start, end) in mV, as [flagsOf] (L2a): a view (read only),
+  /// index i is sample start + i, NaN where missing; a StateError when start
+  /// is before [first].
+  Float64List rawOf(int start, int end) {
+    _kept(start);
+    RangeError.checkValidRange(start, end, _n);
+    return Float64List.sublistView(_raw, start - _base, end - _base);
+  }
+
   /// Whether a gap (a run of missing samples) overlaps [start, end). With
   /// [start] before [first]: true when a kept gap overlaps it, else a
   /// StateError (a gap forgotten could have).

@@ -28,11 +28,19 @@ typedef AiRecording = ({double at, RecordingRequest request});
 /// decision layer's (the reference's "reference" key says how it ran, not
 /// an answer, and is not here).
 class AiCalls implements AiCallSink {
-  AiCalls([DecisionLayer? dl]) : dl = dl ?? DecisionLayer();
+  /// [dl]: the decision layer (default: DecisionLayer()). [keepCalls] false
+  /// (L2a, the app's session): [calls] stays empty and the hold is not
+  /// read; the decision layer gets the same calls.
+  AiCalls({DecisionLayer? dl, this.keepCalls = true})
+    : dl = dl ?? DecisionLayer();
 
   final DecisionLayer dl;
 
-  /// Each call, in order (calls, with the trace's held).
+  /// Whether [calls] keeps each call (L2a).
+  final bool keepCalls;
+
+  /// Each call, in order (calls, with the trace's held); empty when
+  /// [keepCalls] is false.
   final List<AiCall> calls = [];
 
   /// Each alert with its at (alerts).
@@ -170,13 +178,16 @@ class AiCalls implements AiCallSink {
   }
 
   /// _call: the call kept (t rounded to 6 decimals, held before it for
-  /// on_rate, on_beat_check and flush), then made; its alerts kept with
-  /// [at].
+  /// on_rate, on_beat_check and flush) when [keepCalls], then made; its
+  /// alerts kept with [at].
   void _call(String name, double t, double at, List<Alert> Function() call) {
-    final held = name == 'on_rate' || name == 'on_beat_check' || name == 'flush'
-        ? dl.priorityHold
-        : null;
-    calls.add((t: pyRoundTo(t, 6), name: name, held: held));
+    if (keepCalls) {
+      final held =
+          name == 'on_rate' || name == 'on_beat_check' || name == 'flush'
+          ? dl.priorityHold
+          : null;
+      calls.add((t: pyRoundTo(t, 6), name: name, held: held));
+    }
     for (final a in call()) {
       alerts.add((alert: a, at: at));
     }
