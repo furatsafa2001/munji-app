@@ -131,6 +131,15 @@ class BeatTrack {
 
   int? _lastStart;
 
+  /// The first sample the next window's or flush's placeAndFloor can read
+  /// (L1): every beat still waiting, and every beat of the next window, is
+  /// at or after lastStart + stride, and placeAndFloor reads no further
+  /// than [beatCheckPadN] before a beat. 0 before the first window.
+  int get keepFrom {
+    final last = _lastStart;
+    return math.max(0, (last == null ? 0 : last + stride) - beatCheckPadN);
+  }
+
   /// One beat window, every one in order on the 10 s grid, analysed or not.
   /// [x]: the signal so far (its first sample is sample [xStart] of the
   /// recording; it must reach past the window's end); [start]: the window's
