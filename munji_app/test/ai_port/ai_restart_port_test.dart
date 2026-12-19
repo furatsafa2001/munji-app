@@ -6,8 +6,12 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/ai/ai_session.dart';
+import 'package:munji_app/ai/ai_signal.dart' show AiModels;
 import 'package:munji_app/ai/ai_worker.dart';
+import 'package:munji_app/ai/beat_windows.dart' show BeatPost;
 import 'package:munji_app/ai/decision_layer.dart' show Alert, RecordingRequest;
+import 'package:munji_app/ai/packet_stream.dart' show PacketStream;
+import 'package:munji_app/services/device_config.dart';
 
 import 'golden_v2_feed.dart' show GoldenEvent, goldenEventList;
 
@@ -103,6 +107,8 @@ void main() {
     expect(run([0, 100, 600]), ['restart', 'restart', 'restart']);
     expect(run([0, 100, 650, 690]), ['restart', 'restart', 'restart', 'stop']);
   });
+
+  _alertFirstCheck();
 
   final v2File = File(
     Platform.environment['MUNJI_GOLDEN_V2'] ??
@@ -577,4 +583,125 @@ String? _diff(Object? a, Object? b, [String at = '']) {
   }
   if (a.runtimeType != b.runtimeType || a != b) return '$at: $a, then $b';
   return null;
+}
+
+/// L2b.1: an alert is sent the moment it is made. An AiSession in the
+/// test's isolate, with stand-in models, so that an alert and a failure
+/// come in the same event: the gate usable (1.0); ShockableNet 1.0 from its
+/// window ending at 22.5 s on, 0.0 before (it reads the window's end from
+/// the tick under way, AiSignal.nextTick); RhythmNet throws
+/// StateError('injected fault'); the rest as golden_v2_feed.dart's
+/// stand-in models. The events: connected at 0 s, the leads on (lead 0 at
+/// 0 s), then a packet of a flat signal (0 mV) every PacketStream.periodS,
+/// as L1.1's test builds them, up to 40 s; the session's stop is not
+/// reached.
+///
+/// Why the 30 s tick: with shockRule (4, 6), the ShockableNet windows
+/// ending at 22.5, 25, 27.5 and 30 s are the four positives, so the VF/VT
+/// alert comes at the tick ending at 30 s (sample 7,500), its t 30.0.
+/// RhythmNet's first window also ends there (7,500 samples), and it runs
+/// after ShockableNet in a tick, so it throws in the same tick. No other
+/// alert comes before it: the rate engine's first window ends at 40 s.
+///
+/// Expected (19 December 2026, L2b.1, written before the first run):
+///
+/// - On 129eb6a, before the fix: the event of the 30 s tick (the packet
+///   that lets the tick ending at sample 7,500 run, after the filter's
+///   look-ahead; its t printed) throws StateError('injected fault'); no
+///   AiAlertOut was sent; the alert (VF/VT, t 30.0) sits in calls.alerts,
+///   and its strip request in the decision layer (taken at the test's end,
+///   and printed); cutStrips() sends no strip.
+/// - After the fix: the same event throws; the AiAlertOut VF/VT, t 30.0,
+///   the only alert, was sent before it threw; calls.alerts empty.
+///   cutStrips(), as the worker calls it, then sends the alert's strip
+///   (reason VF/VT): from sample 0 (30 - 30 s), cut at the timeline's
+///   samples, complete false; the decision layer holds no request after it.
+///
+/// Result (19 December 2026, a macOS computer), as expected. Before the fix
+/// (129eb6a): the packet at 34.016 s threw "injected fault" in the tick
+/// ending at sample 7,500; no alert sent; VF/VT 30.0 in calls.alerts; the
+/// decision layer held its request, VF/VT [0.0, 60.0); cutStrips sent no
+/// strip. After the fix: the same packet threw; AiAlertOut VF/VT 30.0 (at
+/// 34.0) was sent before it, the only alert; calls.alerts empty; cutStrips
+/// sent the VF/VT strip from sample 0, 8,504 samples (the timeline's),
+/// complete false; the decision layer held nothing.
+void _alertFirstCheck() {
+  test('L2b.1: an alert and a failure in the same event', () {
+    late final AiSession session;
+    final AiModels models = (
+      gate: (_) => 1.0,
+      beat: (w) => Float32List(w.length * BeatPost.classes.length),
+      // the window ends at the tick under way
+      shockable: (_) => session.signal.nextTick >= 5625 ? 1.0 : 0.0,
+      rhythm: (_) => throw StateError('injected fault'),
+      pVt: (_) => 0.5,
+      wide: (_) => 0.0,
+      comparator: (_) => 0.0,
+    );
+    final outs = <AiOutput>[];
+    session = AiSession(models, outs.add);
+    session.connected(0.0);
+    session.lead(0, 0.0);
+    const p = PacketStream.periodS;
+    double? threw;
+    int? tick;
+    String? message;
+    for (var k = 0; (k + 1) * p <= 40.0; k++) {
+      final t = (k + 1) * p;
+      try {
+        session.packet(_flatPacket(100 + k), t);
+      } on StateError catch (e) {
+        threw = t;
+        tick = session.signal.nextTick;
+        message = e.message;
+        break;
+      }
+    }
+    final atThrow = List.of(outs);
+    final kept = List.of(session.calls.alerts);
+    session.cutStrips(); // as the worker calls it
+    final strips = outs.skip(atThrow.length).whereType<AiStripOut>().toList();
+    final held = session.calls.dl.takeRecordingRequests();
+    final n = session.signal.timeline.samples;
+    final sent = [
+      for (final a in atThrow.whereType<AiAlertOut>())
+        '${a.alert.kind} ${a.alert.t} at ${a.at}',
+    ];
+    final inCalls = [for (final a in kept) '${a.alert.kind} ${a.alert.t}'];
+    final cut = [
+      for (final s in strips)
+        '${s.request.reason} [${s.request.start}, ${s.request.end}) from '
+            '${s.firstSample}, ${s.mv.length} samples, complete ${s.complete}',
+    ];
+    final inDl = [for (final r in held) '${r.reason} [${r.start}, ${r.end})'];
+    // ignore: avoid_print
+    print(
+      'L2b.1: threw at the event at $threw s, tick $tick, "$message"; '
+      'alerts sent $sent; in calls.alerts $inCalls; strips $cut; held by '
+      'the decision layer $inDl; timeline samples $n',
+    );
+    expect(threw, isNotNull);
+    expect([tick, message], [7500, 'injected fault']);
+    final alerts = atThrow.whereType<AiAlertOut>().toList();
+    expect(
+      [for (final a in alerts) '${a.alert.kind} ${a.alert.t}'],
+      ['VF/VT 30.0'],
+    );
+    expect(kept, isEmpty);
+    expect(strips, hasLength(1));
+    final st = strips.single;
+    expect(
+      [st.request.reason, st.firstSample, st.mv.length, st.complete],
+      ['VF/VT', 0, n, false],
+    );
+    expect(held, isEmpty);
+  });
+}
+
+/// One packet, sequence [seq], every sample 0 (trim_port_test.dart's, from
+/// golden_v2_suite.dart's _pkt).
+Uint8List _flatPacket(int seq) {
+  final b = ByteData(DeviceConfig.expectedPacketBytes);
+  b.setUint16(0, seq % PacketStream.sequenceMod, Endian.little);
+  return b.buffer.asUint8List();
 }

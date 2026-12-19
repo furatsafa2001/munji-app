@@ -195,7 +195,9 @@ class AiRestartGuard {
 /// worker that hangs or ends; never a signal problem) ends the session,
 /// with an [AiSessionFailed], and starts a new one (decision 2 of the
 /// design): a new AiSession, so a new timeline, signal, AiCalls and
-/// DecisionLayer, its times from 0. At a failure, in this order:
+/// DecisionLayer, its times from 0. At a failure, in this order (any alert
+/// the failing event made comes before it, sent the moment it was made,
+/// L2b.1):
 ///
 /// 1. [AiSessionFailed] (from the worker after a caught error, its pending
 ///    strips and an [AiReportOut] 'error' after it, best effort; made here

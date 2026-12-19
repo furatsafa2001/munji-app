@@ -30,23 +30,39 @@ typedef AiRecording = ({double at, RecordingRequest request});
 class AiCalls implements AiCallSink {
   /// [dl]: the decision layer (default: DecisionLayer()). [keepCalls] false
   /// (L2a, the app's session): [calls] stays empty and the hold is not
-  /// read; the decision layer gets the same calls.
-  AiCalls({DecisionLayer? dl, this.keepCalls = true})
-    : dl = dl ?? DecisionLayer();
+  /// read; the decision layer gets the same calls. [onAlert] and
+  /// [onRecording] (L2b.1, the app's session): each alert and each
+  /// recording request goes there at once, the moment the decision layer
+  /// returns it, and is not kept in [alerts] and [recordings]; unset, they
+  /// are kept as before.
+  AiCalls({
+    DecisionLayer? dl,
+    this.keepCalls = true,
+    this.onAlert,
+    this.onRecording,
+  }) : dl = dl ?? DecisionLayer();
 
   final DecisionLayer dl;
 
   /// Whether [calls] keeps each call (L2a).
   final bool keepCalls;
 
+  /// Where each alert goes at once, in place of [alerts] (L2b.1).
+  final void Function(AiAlert alert)? onAlert;
+
+  /// Where each recording request goes at once, in place of [recordings]
+  /// (L2b.1).
+  final void Function(AiRecording recording)? onRecording;
+
   /// Each call, in order (calls, with the trace's held); empty when
   /// [keepCalls] is false.
   final List<AiCall> calls = [];
 
-  /// Each alert with its at (alerts).
+  /// Each alert with its at (alerts); empty with [onAlert].
   final List<AiAlert> alerts = [];
 
-  /// Each recording request with its at (recordings).
+  /// Each recording request with its at (recordings); empty with
+  /// [onRecording].
   final List<AiRecording> recordings = [];
 
   /// report() of the decision layer.
@@ -160,11 +176,15 @@ class AiCalls implements AiCallSink {
     });
   }
 
-  /// _take_recordings: take_recording_requests(), each kept with [at].
+  /// _take_recordings: take_recording_requests(), each kept with [at] (or
+  /// to [onRecording]).
   @override
   void takeRecordings(double at) {
+    final on = onRecording;
     for (final r in dl.takeRecordingRequests()) {
-      recordings.add((at: at, request: r));
+      on != null
+          ? on((at: at, request: r))
+          : recordings.add((at: at, request: r));
     }
   }
 
@@ -179,7 +199,7 @@ class AiCalls implements AiCallSink {
 
   /// _call: the call kept (t rounded to 6 decimals, held before it for
   /// on_rate, on_beat_check and flush) when [keepCalls], then made; its
-  /// alerts kept with [at].
+  /// alerts kept with [at] (or to [onAlert], as soon as the call returns).
   void _call(String name, double t, double at, List<Alert> Function() call) {
     if (keepCalls) {
       final held =
@@ -188,8 +208,9 @@ class AiCalls implements AiCallSink {
           : null;
       calls.add((t: pyRoundTo(t, 6), name: name, held: held));
     }
+    final on = onAlert;
     for (final a in call()) {
-      alerts.add((alert: a, at: at));
+      on != null ? on((alert: a, at: at)) : alerts.add((alert: a, at: at));
     }
   }
 }
