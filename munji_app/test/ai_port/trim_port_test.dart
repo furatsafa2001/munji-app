@@ -11,6 +11,7 @@ import 'package:munji_app/ai/ai_timeline.dart';
 import 'package:munji_app/ai/beat_segmenter.dart';
 import 'package:munji_app/ai/decision_layer.dart' show Alert, RecordingRequest;
 import 'package:munji_app/ai/fast_narrow.dart' show FastNarrowEvent;
+import 'package:munji_app/ai/packet_stream.dart' show PacketStream;
 import 'package:munji_app/ai/quality_gate.dart';
 import 'package:munji_app/ai/rate_rules.dart'
     show BeatUpdate, Finding, RateReport;
@@ -19,9 +20,10 @@ import 'package:munji_app/ai/shockable_net.dart';
 import 'package:munji_app/ai/template_comparator.dart';
 import 'package:munji_app/ai/vfvt_namer.dart';
 import 'package:munji_app/ai/wide_baseline.dart';
+import 'package:munji_app/services/device_config.dart';
 import 'package:munji_app/services/ecg_packet.dart';
 
-import 'golden_v2_feed.dart' show feedEvents, goldenEventList;
+import 'golden_v2_feed.dart' show feedEvents, goldenEventList, standInModels;
 
 /// L1: keeping only what the wear still needs (AiTimeline.trimBefore,
 /// AiSignal's keepSignalSec and keepRows), against munji-ai's golden files,
@@ -115,6 +117,7 @@ void main() {
   );
 
   _timelineChecks();
+  _blockedSearchCheck();
 
   // the models from the app's assets
   late QualityGate gate;
@@ -740,4 +743,146 @@ void _timelineChecks() {
     expect(sig.heldSamples, 0);
     expect(sig.capacity, 65536);
   });
+}
+
+// ------------------------------------------------ L1.1: a blocked search
+
+/// L1.1: a patch-on search a gap blocks stays blocked. With the stand-in
+/// models (golden_v2_feed.dart), on Bluetooth events built as the stream
+/// checks build them (golden_v2_suite.dart's _pkt, copied as
+/// [_flatPacket]): connected at 0 s with the leads on; a packet every
+/// PacketStream.periodS from 0 s, every sample 0 mV (so patch-on never
+/// finds a template), while before 30 s; the link drops at 30 s
+/// (disconnected); it comes back at 45 s (connected), with a status byte
+/// that has the charging bit, and no more packets; the clock every 0.5 s
+/// up to 250 s; then finish(). The timeline gets a bluetooth gap from 30 s
+/// to about 43 s (the clock's 2 s margin), over the end of the first
+/// search's span (40 s), then an intended gap after it, to the end. Run as
+/// R, T and P (L1's three).
+///
+/// Expected (19 December 2026, L1.1, written before the first run):
+///
+/// - On the code at d0b7d97, before the fix: R no error; T a StateError
+///   from AiTimeline.anyGap at about 85 s, the tick after first (e -
+///   9,375) passes the bluetooth gap's end; P one at about 225 s, the tick
+///   after first (n - 45,000) passes it. Where each is thrown is printed.
+/// - After the fix: no StateError in R, T or P; patch-on 0 searches, still
+///   searching at the end; T holds at most 9,999 filtered samples after
+///   every event from the first gap on (the first tick after the gap
+///   blocks the search); P at most 45,624 after every event; R, T and P the
+///   same calls, alerts, recordings and report, exactly.
+///
+/// Result (19 December 2026, a macOS computer). The timeline's gaps: [7496,
+/// 10736) bluetooth (29.984 s to 42.944 s), [10736, 61984) intended.
+/// Before the fix (d0b7d97): R no error; T a StateError at the event at
+/// 87.5 s, at the tick of 85.0 s (sample 21,250), first 11,250; P one at
+/// the event at 227.5 s, at the tick of 225.0 s (sample 56,250), first
+/// 10,736; both "sample 0 is trimmed", thrown by AiTimeline.anyGap from
+/// PatchOnSearch.tick's missing, in AiSignal._patchOn. After the fix: no
+/// StateError; patch-on 0 searches, still searching, in R, T and P; T held
+/// 9,484 at the end, P 45,000; R, T and P the same 245 calls, alerts,
+/// recordings and report; every bound held.
+void _blockedSearchCheck() {
+  test('L1.1: a patch-on search a gap blocks stays blocked (R, T, P)', () {
+    final events = _blockedSearchEvents();
+    final runs =
+        <
+          String,
+          ({AiSignal sig, AiCalls calls, String? error, List<String> broken})
+        >{};
+    for (final mode in [_r, _t, _p]) {
+      final calls = AiCalls();
+      final sig = AiSignal(
+        standInModels,
+        calls: calls,
+        keepSignalSec: mode.keep,
+        keepRows: mode.rows,
+      );
+      final broken = <String>[];
+      var now = 0.0;
+      var gapSeen = false;
+      void after(String step) {
+        gapSeen = gapSeen || sig.timeline.gaps.isNotEmpty;
+        final held = sig.heldSamples;
+        if (mode == _t && gapSeen && held > 9999 && broken.length < 5) {
+          broken.add('$step: T holds $held');
+        }
+        if (mode == _p && held > 45624 && broken.length < 5) {
+          broken.add('$step: P holds $held');
+        }
+      }
+
+      String? error;
+      try {
+        for (final (t, feed) in events) {
+          now = t;
+          feed(sig.timeline);
+          after('the event at $t s');
+        }
+        sig.finish();
+        after('finish');
+      } on StateError catch (e, stack) {
+        final frames = stack.toString().split('\n').take(6).join('\n    ');
+        error =
+            'at the event at $now s, tick ${sig.nextTick} '
+            '(${sig.nextTick / AiSignal.fs} s), first ${sig.filteredFirst}: '
+            '${e.message}\n    $frames';
+      }
+      runs[mode.name] = (sig: sig, calls: calls, error: error, broken: broken);
+      final gaps = [
+        for (final g in sig.timeline.gaps)
+          '[${g.first}, ${g.end}) ${g.cause.name}',
+      ];
+      // ignore: avoid_print
+      print(
+        'L1.1 ${mode.name}: ${error ?? 'no error'}; patch-on '
+        '${sig.patchOn.searches} searches, searching '
+        '${sig.patchOn.searching}; held ${sig.heldSamples} from '
+        '${sig.filteredFirst}; gaps kept $gaps; ${calls.calls.length} calls',
+      );
+    }
+    final r = runs['R']!, t = runs['T']!, p = runs['P']!;
+    for (final run in [r, t, p]) {
+      expect(run.error, isNull);
+      expect(run.sig.patchOn.searches, 0);
+      expect(run.sig.patchOn.searching, isTrue);
+    }
+    expect(t.broken, isEmpty);
+    expect(p.broken, isEmpty);
+    expect(_diff(_outputs(r.calls), _outputs(t.calls)), isNull);
+    expect(_diff(_outputs(r.calls), _outputs(p.calls)), isNull);
+  });
+}
+
+/// L1.1's events in order, each with its time: ties in the order they
+/// happen (connected before lead; at 30 s the link drops before the
+/// clock; at 45 s connected, the status, then the clock).
+List<(double, void Function(AiTimeline))> _blockedSearchEvents() {
+  const p = PacketStream.periodS;
+  const charging = 1 << PacketStream.chargingBit;
+  final out = <(double, int, void Function(AiTimeline))>[
+    (0.0, 0, (tl) => tl.connected(0.0)),
+    (0.0, 1, (tl) => tl.lead(0, 0.0)),
+    (30.0, 3, (tl) => tl.disconnected(30.0)),
+    (45.0, 4, (tl) => tl.connected(45.0)),
+    (45.0, 5, (tl) => tl.status(charging, 45.0)),
+  ];
+  for (var k = 0; (k + 1) * p < 30.0; k++) {
+    final t = (k + 1) * p;
+    out.add((t, 2, (tl) => tl.packet(_flatPacket(100 + k), t)));
+  }
+  for (var j = 1; j <= 500; j++) {
+    final t = j * 0.5;
+    out.add((t, 6, (tl) => tl.clock(t)));
+  }
+  out.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2 - b.$2);
+  return [for (final e in out) (e.$1, e.$3)];
+}
+
+/// One packet, sequence [seq], every sample 0 (golden_v2_suite.dart's
+/// _pkt with its default value).
+Uint8List _flatPacket(int seq) {
+  final b = ByteData(DeviceConfig.expectedPacketBytes);
+  b.setUint16(0, seq % PacketStream.sequenceMod, Endian.little);
+  return b.buffer.asUint8List();
 }

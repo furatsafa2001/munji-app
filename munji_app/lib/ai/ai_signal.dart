@@ -300,7 +300,8 @@ abstract interface class AiCallSink {
 ///   the beat check's [BeatTrack.keepFrom], the next rate, ShockableNet and
 ///   RhythmNet windows, the SVT tracker's next sample (while one runs),
 ///   patch-on's next search (while it searches, unless a gap overlaps it:
-///   it can run only once [PatchOnSearch.resumeAt] moves it past the gap),
+///   it can run only once [PatchOnSearch.resumeAt] moves it past the gap,
+///   and it is remembered as blocked, L1.1),
 ///   and never the last keepSignalSec seconds. Samples keep their numbers:
 ///   [filtered] is the kept part, from [filteredFirst], and a part that
 ///   would read a sample forgotten throws a StateError naming it and the
@@ -459,6 +460,10 @@ class AiSignal implements TimelineListener {
   int _fnStart = 0;
   int _fnPushed = 0;
   bool _trackerOn = false; // from _newTracker to _endTracker
+
+  /// The start of a patch-on search a gap overlaps (L1.1); null when none
+  /// is known. See [_searchMissing].
+  int? _blockedSearch;
   final Map<int, (bool, bool?)> _rateWin = {};
 
   /// The filtered signal kept, final samples only, NaN where missing: index
@@ -538,6 +543,8 @@ class AiSignal implements TimelineListener {
     _lastPeak = null;
     _firstRate = true;
     _cmp.clear();
+    // resumeAt or a new measurement moves the search's start (L1.1)
+    _blockedSearch = null;
     if (newMeasurement) {
       patchOns.add(patchOn);
       patchOn = PatchOnSearch(
@@ -648,12 +655,12 @@ class AiSignal implements TimelineListener {
   /// _patch_on: the search, and its calls once it finds the template. A
   /// sample of a search is missing where a gap overlaps it: the timeline's
   /// gaps answer it (a flag of 2 or more is set only in a gap), not the
-  /// flags, so it reads nothing patch-on no longer needs.
+  /// flags, so it reads nothing patch-on no longer needs ([_searchMissing]).
   void _patchOn(int e, double at) {
     final found = patchOn.tick(
       e,
       filtered,
-      timeline.anyGap,
+      _searchMissing,
       (w) => models.wide(_input64(w, 'the wide baseline')),
       xStart: _first,
     );
@@ -661,6 +668,31 @@ class AiSignal implements TimelineListener {
     tplWide = found.wide;
     pWave = found.pWave;
     calls?.patchOn(e / fs, at, patchOn);
+  }
+
+  /// Whether a sample of patch-on's search [s, e) is missing: a gap
+  /// overlaps it (L1.1). Asked by patch-on's search (_patchOn) and by
+  /// _trimWear. Once a gap overlaps a search, its start is remembered
+  /// ([_blockedSearch]) and the timeline is not asked about it again,
+  /// until samplesResumed forgets it. This is sound:
+  ///
+  /// - a missing sample's flag never changes back, so a span with a gap
+  ///   keeps it;
+  /// - while blocked, the search's start and span do not change: its start
+  ///   moves only by resumeAt or a new measurement (samplesResumed), and
+  ///   its span grows only when a search runs (PatchOnSearch's _tile);
+  /// - the first time a search is found blocked, its start is still kept:
+  ///   an open search keeps its start ([_trimWear]) until then, so
+  ///   [AiTimeline.anyGap] can answer.
+  ///
+  /// Without it, trimming past a blocked search's start can drop the gap
+  /// that blocks it (a gap whose cause changed is a second entry), and
+  /// anyGap, asked again, could not tell: its StateError.
+  bool _searchMissing(int s, int e) {
+    if (s == _blockedSearch) return true;
+    final gap = timeline.anyGap(s, e);
+    if (gap) _blockedSearch = s;
+    return gap;
   }
 
   void _beatWindow(int s, int e, double at) {
@@ -992,7 +1024,7 @@ class AiSignal implements TimelineListener {
     // patch-on, while it searches: a search a gap overlaps cannot run until
     // resumeAt moves it past the gap
     final search = patchOn.nextSearch;
-    if (search != null && !timeline.anyGap(search.start, search.end)) {
+    if (search != null && !_searchMissing(search.start, search.end)) {
       lo = math.min(lo, search.start);
     }
     lo = math.min(lo, _xn - pyRound(keep * fs)); // the floor
