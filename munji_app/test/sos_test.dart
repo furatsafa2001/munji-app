@@ -477,7 +477,7 @@ void main() {
         contains('on 31 Dec 2026 at 3:05 PM'));
   });
 
-  testWidgets('on Home only: the button and the line above it', (w) async {
+  testWidgets('on all five tabs: the button and the line above it', (w) async {
     size(w, const Size(320, 568));
     phone.saved.add(SosAlert.create(_patient));
     phone.failures = 1000;
@@ -501,13 +501,10 @@ void main() {
     for (var i = 1; i < 5; i++) {
       await w.tap(find.text('tab$i'));
       await w.pump(const Duration(milliseconds: 300));
-      expect(find.byType(SosBar), findsNothing, reason: 'tab$i');
-      expect(find.text(t.unsent), findsNothing, reason: 'tab$i');
+      expect(index, i);
+      expect(find.byType(SosBar).hitTestable(), findsOneWidget, reason: 'tab$i');
+      expect(find.text(t.unsent).hitTestable(), findsOneWidget, reason: 'tab$i');
     }
-    await w.tap(find.text('tab0'));
-    await w.pump(const Duration(milliseconds: 300));
-    expect(find.byType(SosBar), findsOneWidget);
-    expect(find.text(t.unsent), findsOneWidget);
     expect(w.takeException(), isNull);
     alerts.stop(); // its retry timer
   });

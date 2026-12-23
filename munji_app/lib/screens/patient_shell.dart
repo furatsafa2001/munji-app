@@ -15,7 +15,7 @@ import 'reports_screen.dart';
 /// Monitor is the 30-second ECG capture, which is where the patient's real
 /// trace lives; the home screen links to it.
 ///
-/// The SOS button is on Home only, above the tabs.
+/// The SOS button sits above the tabs, so it is one press away on all five.
 ///
 /// IndexedStack keeps every tab alive, so going to Profile and back does
 /// not throw away the live ECG trace or restart the heart-rate timers.
@@ -78,8 +78,9 @@ class _PatientShellState extends State<PatientShell> {
   }
 }
 
-/// The tabs and, on Home, the SOS button above them. Fixed there, so the
-/// patient never scrolls to find it.
+/// The tabs, and the SOS button above them on every tab. Fixed there, so the
+/// patient never scrolls to find it. Not on the device setup screen, by
+/// decision: a patient who has not paired a patch has no SOS.
 class PatientBottomBar extends StatelessWidget {
   const PatientBottomBar({
     super.key,
@@ -88,8 +89,6 @@ class PatientBottomBar extends StatelessWidget {
     required this.onTap,
     required this.items,
   });
-
-  static const _home = 0;
 
   final bool isArabic;
   final int index;
@@ -100,7 +99,7 @@ class PatientBottomBar extends StatelessWidget {
   Widget build(BuildContext context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (index == _home) SosBar(isArabic: isArabic),
+          SosBar(isArabic: isArabic),
           MunjiNavBar(index: index, onTap: onTap, items: items),
         ],
       );
