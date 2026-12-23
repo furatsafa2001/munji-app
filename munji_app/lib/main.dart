@@ -17,6 +17,7 @@ import 'services/account_service.dart';
 import 'services/background_monitor.dart';
 import 'services/device_config.dart';
 import 'services/link_service.dart';
+import 'services/med_reminders.dart';
 import 'services/device_service.dart';
 import 'services/real_device_service.dart';
 import 'screens/sign_in_screen.dart';
@@ -122,6 +123,7 @@ class _MunjiAppState extends State<MunjiApp> {
             MunjiDevice.registry.stop();
             BackgroundMonitor.stop();
             MunjiDevice.stopAi();
+            MedReminders.instance.stop();
             return SignInScreen(
               isArabic: _isArabic,
               onLocaleChanged: _onLocaleChanged,

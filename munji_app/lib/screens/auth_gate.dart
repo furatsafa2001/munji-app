@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../services/account_service.dart';
 import '../services/background_monitor.dart';
 import '../services/device_service.dart';
+import '../services/med_reminders.dart';
 import '../theme/munji_theme.dart';
 import 'caregiver_screens.dart';
 import 'device_screen.dart';
@@ -167,6 +168,14 @@ class _AuthGateState extends State<AuthGate> {
         if (isPatient) {
           MunjiDevice.registry.start();
           MunjiDevice.hourly.start();
+        }
+
+        // Medicine reminders ring on the patient's phone only, with or
+        // without a patch. Also a no-op once running.
+        if (isPatient) {
+          MedReminders.instance.start(uid, isArabic: isArabic);
+        } else {
+          MedReminders.instance.stop();
         }
 
         if (isPatient && !paired) {

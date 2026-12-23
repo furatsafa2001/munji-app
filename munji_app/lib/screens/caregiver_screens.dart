@@ -12,6 +12,7 @@ import '../theme/munji_theme.dart';
 import '../widgets/munji_widgets.dart';
 import '../widgets/vitals.dart';
 import 'history_screen.dart';
+import 'meds_screen.dart';
 import 'profile_screen.dart';
 import 'reports_screen.dart';
 
@@ -753,8 +754,8 @@ class _EnterCodeScreenState extends State<EnterCodeScreen> {
 // ── one patient ────────────────────────────────────────────────────────────
 
 /// What the caregiver sees for one patient: monitoring status, the numbers
-/// (heart rate, HRV, signal, battery), then the patient's ECG recordings and
-/// reports. No capture here: recording is something the patient does.
+/// (heart rate, HRV, signal, battery), then the patient's ECG recordings,
+/// reports and medicines. No capture here: recording is something the patient does.
 class CaregiverPatientScreen extends StatefulWidget {
   const CaregiverPatientScreen({
     super.key,
@@ -796,6 +797,16 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
   void _openReports() {
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => ReportsScreen(
+        isArabic: ar,
+        fullName: _name,
+        patientId: widget.link.patientId,
+      ),
+    ));
+  }
+
+  void _openMeds() {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => MedsScreen(
         isArabic: ar,
         fullName: _name,
         patientId: widget.link.patientId,
@@ -934,6 +945,15 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
                               ? 'النبض و HRV على أيام وأسابيع'
                               : 'Heart rate and HRV over days and weeks',
                           onTap: _openReports,
+                        ),
+                        const SizedBox(height: MunjiSpace.md),
+                        ActionCard(
+                          icon: Icons.medication_outlined,
+                          title: ar ? 'الأدوية' : 'Medicines',
+                          subtitle: ar
+                              ? 'التذكير يصل إلى جوال المريض'
+                              : 'Reminders ring on the patient\'s phone',
+                          onTap: _openMeds,
                         ),
                         const SizedBox(height: MunjiSpace.lg),
                         TextButton.icon(

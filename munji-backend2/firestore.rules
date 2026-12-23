@@ -275,8 +275,10 @@ service cloud.firestore {
 
     // -------------------------------------------------------- medAlarms
     //
-    // Out of month 2 scope, unchanged. Document ID is
+    // Medicine reminders, managed by the patient and their linked
+    // caregivers from the app. Document ID is
     // {patientUid}_{normalisedMedName} so a medicine cannot be added twice.
+    // The reminder itself is a local notification on the patient's phone.
 
     match /medAlarms/{alarmId} {
 
@@ -291,7 +293,20 @@ service cloud.firestore {
                && d.enabled is bool;
       }
 
-      allow read: if canRead(resource.data.patientId);
+      // A medKey never contains "_", so the patient is all before the last.
+      function patientOfId() {
+        return alarmId.replace('_[^_]*$', '');
+      }
+
+      allow list: if canRead(resource.data.patientId);
+
+      // Adding reads the document first, in a transaction, to find out
+      // whether the medicine is already there. The answer "it is not" is
+      // for the same people as the medicine itself: to anyone else it would
+      // reveal what a patient takes.
+      allow get: if resource == null
+                    ? canRead(patientOfId())
+                    : canRead(resource.data.patientId);
 
       allow create: if canManageAlarms(request.resource.data.patientId)
                     && medShapeValid()

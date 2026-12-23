@@ -13,7 +13,7 @@ const { initializeTestEnvironment, assertFails, assertSucceeds } =
   require('@firebase/rules-unit-testing');
 const {
   doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, serverTimestamp, Timestamp,
-  collection, query, where
+  collection, query, where, runTransaction
 } = require('firebase/firestore');
 const { hourKey } = require('../functions/src/riyadh');
 
@@ -253,6 +253,42 @@ test('stranger cannot create an alarm for a patient', async () => {
 
 test('alarm cannot be reassigned to another patient', async () => {
   await assertFails(updateDoc(doc(as(SAFA), 'medAlarms', `${SAFA}_aspirin100mg`), { patientId: AHMED }));
+});
+
+// The app adds a medicine in a transaction: read the id, then create.
+const addInTransaction = (uid, key) => {
+  const db = as(uid);
+  return runTransaction(db, async (tx) => {
+    const ref = doc(db, 'medAlarms', `${SAFA}_${key}`);
+    if ((await tx.get(ref)).exists()) return 'duplicate';
+    tx.set(ref, {
+      patientId: SAFA, medKey: key, medName: key, dose: '', timeLocal: '08:00',
+      repeatDays: [0], enabled: true, createdBy: uid,
+      createdByRole: uid === SAFA ? 'patient' : 'caregiver'
+    });
+    return 'created';
+  });
+};
+
+test('patient and linked caregiver add a medicine in a transaction', async () => {
+  expect(await assertSucceeds(addInTransaction(SAFA, 'omega3'))).toBe('created');
+  expect(await assertSucceeds(addInTransaction(NORA, 'metformin500mg'))).toBe('created');
+  expect(await assertSucceeds(addInTransaction(SAFA, 'omega3'))).toBe('duplicate');
+  expect(await assertSucceeds(addInTransaction(NORA, 'omega3'))).toBe('duplicate');
+});
+
+test('stranger learns nothing about a patient\'s medicines, not even a missing one', async () => {
+  await assertFails(getDoc(doc(as(STRANGER), 'medAlarms', `${SAFA}_aspirin100mg`)));
+  await assertFails(getDoc(doc(as(STRANGER), 'medAlarms', `${SAFA}_nothere`)));
+  await assertFails(getDoc(doc(anon(), 'medAlarms', `${SAFA}_nothere`)));
+  await assertFails(addInTransaction(STRANGER, 'omega3'));
+});
+
+test('patient and linked caregiver list the medicines, stranger does not', async () => {
+  const list = (uid) => getDocs(query(collection(as(uid), 'medAlarms'), where('patientId', '==', SAFA)));
+  expect((await assertSucceeds(list(SAFA))).size).toBe(1);
+  expect((await assertSucceeds(list(NORA))).size).toBe(1);
+  await assertFails(list(STRANGER));
 });
 
 test('either side can change the time of a shared alarm', async () => {
