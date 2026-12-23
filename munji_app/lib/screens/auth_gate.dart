@@ -10,7 +10,6 @@ import '../services/device_service.dart';
 import '../services/med_reminders.dart';
 import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
-import '../widgets/sos_bar.dart';
 import 'caregiver_screens.dart';
 import 'device_screen.dart';
 import 'patient_shell.dart';
@@ -188,21 +187,16 @@ class _AuthGateState extends State<AuthGate> {
         }
 
         if (isPatient && !paired) {
-          // An emergency has nothing to do with the patch, so SOS is here too.
-          return Scaffold(
-            body: DeviceScreen(
-              isArabic: isArabic,
-              mode: DeviceScreenMode.setup,
-              onDone: () async {
-                await FirebaseFirestore.instance
-                    .collection('users')
-                    .doc(uid)
-                    .update({'devicePaired': true});
-                // The stream above picks the change up and swaps the screen.
-              },
-            ),
-            bottomNavigationBar:
-                SafeArea(top: false, child: SosBar(isArabic: isArabic)),
+          return DeviceScreen(
+            isArabic: isArabic,
+            mode: DeviceScreenMode.setup,
+            onDone: () async {
+              await FirebaseFirestore.instance
+                  .collection('users')
+                  .doc(uid)
+                  .update({'devicePaired': true});
+              // The stream above picks the change up and swaps the screen.
+            },
           );
         }
 

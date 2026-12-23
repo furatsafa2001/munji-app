@@ -6,12 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/l10n/sos_strings.dart';
-import 'package:munji_app/screens/device_screen.dart';
+import 'package:munji_app/screens/patient_shell.dart';
 import 'package:munji_app/screens/sos_screen.dart';
 import 'package:munji_app/services/sos_call.dart';
 import 'package:munji_app/services/sos_service.dart';
 import 'package:munji_app/theme/munji_theme.dart';
 import 'package:munji_app/widgets/sos_bar.dart';
+import 'package:munji_app/widgets/vitals.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -476,23 +477,40 @@ void main() {
         contains('on 31 Dec 2026 at 3:05 PM'));
   });
 
-  for (final s in const [Size(320, 568), Size(360, 740)]) {
-    testWidgets('device setup fits above the button at $s', (w) async {
-      size(w, s);
-      alerts = newRun()..start(_patient);
-      addTearDown(() => alerts.stop());
-      await w.pumpWidget(app(const Scaffold(
-        body: DeviceScreen(isArabic: true, mode: DeviceScreenMode.setup),
-        bottomNavigationBar:
-            SafeArea(top: false, child: SosBar(isArabic: true)),
-      )));
-      await w.pump(const Duration(seconds: 1));
-      expect(w.takeException(), isNull);
-      expect(find.byType(SosBar), findsOneWidget);
-      await w.pumpWidget(const SizedBox());
-      await w.pump(const Duration(seconds: 1));
-    });
-  }
+  testWidgets('on Home only: the button and the line above it', (w) async {
+    size(w, const Size(320, 568));
+    phone.saved.add(SosAlert.create(_patient));
+    phone.failures = 1000;
+    alerts = newRun()..start(_patient);
+    var index = 0;
+    await w.pumpWidget(app(StatefulBuilder(
+      builder: (context, setState) => Scaffold(
+        bottomNavigationBar: PatientBottomBar(
+          isArabic: true,
+          index: index,
+          onTap: (i) => setState(() => index = i),
+          items: [
+            for (var i = 0; i < 5; i++) MunjiNavItem(Icons.circle, 'tab$i'),
+          ],
+        ),
+      ),
+    )));
+    await w.pump();
+    expect(find.byType(SosBar), findsOneWidget);
+    expect(find.text(t.unsent), findsOneWidget);
+    for (var i = 1; i < 5; i++) {
+      await w.tap(find.text('tab$i'));
+      await w.pump(const Duration(milliseconds: 300));
+      expect(find.byType(SosBar), findsNothing, reason: 'tab$i');
+      expect(find.text(t.unsent), findsNothing, reason: 'tab$i');
+    }
+    await w.tap(find.text('tab0'));
+    await w.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SosBar), findsOneWidget);
+    expect(find.text(t.unsent), findsOneWidget);
+    expect(w.takeException(), isNull);
+    alerts.stop(); // its retry timer
+  });
 
   for (final ar in [true, false]) {
     testWidgets('large text fits (${ar ? 'ar' : 'en'})', (w) async {

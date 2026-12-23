@@ -15,7 +15,7 @@ import 'reports_screen.dart';
 /// Monitor is the 30-second ECG capture, which is where the patient's real
 /// trace lives; the home screen links to it.
 ///
-/// The SOS button sits above the tabs, so it is one press away on all five.
+/// The SOS button is on Home only, above the tabs.
 ///
 /// IndexedStack keeps every tab alive, so going to Profile and back does
 /// not throw away the live ECG trace or restart the heart-rate timers.
@@ -68,19 +68,42 @@ class _PatientShellState extends State<PatientShell> {
           ),
         ],
       ),
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SosBar(isArabic: ar),
-          MunjiNavBar(
-            index: _index,
-            onTap: (i) => setState(() => _index = i),
-            items: [for (final t in tabs) MunjiNavItem(t.icon, t.label)],
-          ),
-        ],
+      bottomNavigationBar: PatientBottomBar(
+        isArabic: ar,
+        index: _index,
+        onTap: (i) => setState(() => _index = i),
+        items: [for (final t in tabs) MunjiNavItem(t.icon, t.label)],
       ),
     );
   }
+}
+
+/// The tabs and, on Home, the SOS button above them. Fixed there, so the
+/// patient never scrolls to find it.
+class PatientBottomBar extends StatelessWidget {
+  const PatientBottomBar({
+    super.key,
+    required this.isArabic,
+    required this.index,
+    required this.onTap,
+    required this.items,
+  });
+
+  static const _home = 0;
+
+  final bool isArabic;
+  final int index;
+  final ValueChanged<int> onTap;
+  final List<MunjiNavItem> items;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (index == _home) SosBar(isArabic: isArabic),
+          MunjiNavBar(index: index, onTap: onTap, items: items),
+        ],
+      );
 }
 
 class _Tab {

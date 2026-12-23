@@ -5,8 +5,7 @@ import '../screens/sos_screen.dart';
 import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
 
-/// The SOS button: a red bar above the tabs, on every one of them, and under
-/// the device setup. One press starts the countdown, which is what protects
+/// The SOS button: a red bar above the tabs, on Home only. One press starts the countdown, which is what protects
 /// from a press by mistake.
 ///
 /// While an alert has not reached the server, a line above it says so and
