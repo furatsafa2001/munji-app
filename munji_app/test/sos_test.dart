@@ -452,11 +452,28 @@ void main() {
     expect(alerts.unsent.value, isNull);
   });
 
-  test('the expired text, and the limit', () {
+  test('the limit is one hour', () {
     expect(sosAlertLifetime, const Duration(hours: 1));
-    expect(t.expired(DateTime(2026, 1, 1, 15, 5)),
+  });
+
+  test('the expired text: today, yesterday, or the full date', () {
+    String text(DateTime at, DateTime now, {bool ar = true}) =>
+        SosStrings(ar).expired(at, now: now);
+    final at = DateTime(2026, 12, 31, 15, 5);
+    expect(text(at, DateTime(2026, 12, 31, 23, 59)),
         'تنبيه الطوارئ الساعة 3:05 م ما وصل لمرافقيك');
-    expect(t.expired(DateTime(2026, 1, 1, 0, 30)), contains('12:30 ص'));
+    // yesterday by the calendar, also into a new year
+    expect(text(at, DateTime(2027, 1, 1, 0, 1)),
+        'تنبيه الطوارئ أمس الساعة 3:05 م ما وصل لمرافقيك');
+    expect(text(at, DateTime(2027, 1, 1, 23, 59)), contains('أمس'));
+    expect(text(at, DateTime(2027, 1, 2)),
+        'تنبيه الطوارئ يوم 31 ديسمبر 2026 الساعة 3:05 م ما وصل لمرافقيك');
+    expect(text(DateTime(2026, 1, 1, 0, 30), DateTime(2026, 1, 1, 2)),
+        contains('12:30 ص'));
+    expect(text(at, DateTime(2027, 1, 1), ar: false),
+        'Your emergency alert yesterday at 3:05 PM did not reach your caregivers');
+    expect(text(at, DateTime(2027, 1, 2), ar: false),
+        contains('on 31 Dec 2026 at 3:05 PM'));
   });
 
   for (final s in const [Size(320, 568), Size(360, 740)]) {

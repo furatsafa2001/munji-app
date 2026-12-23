@@ -30,13 +30,32 @@ class SosStrings {
   String get unsent => _('تنبيه الطوارئ ما وصل للحين، نحاول من جديد',
       'Your emergency alert is not through yet, trying again');
 
-  String expired(DateTime at) {
+  /// Says the day unless it is today: the patient may open the app days
+  /// later. [now] is for tests.
+  String expired(DateTime at, {DateTime? now}) {
     final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
     final time = '$h:${at.minute.toString().padLeft(2, '0')} '
         '${at.hour < 12 ? _('ص', 'AM') : _('م', 'PM')}';
-    return _('تنبيه الطوارئ الساعة $time ما وصل لمرافقيك',
-        'Your emergency alert at $time did not reach your caregivers');
+    final n = now ?? DateTime.now();
+    final day = DateTime(at.year, at.month, at.day);
+    final date = '${at.day} ${(ar ? _monthsAr : _monthsEn)[at.month - 1]} ${at.year}';
+    final when = day == DateTime(n.year, n.month, n.day)
+        ? _('الساعة $time', 'at $time')
+        : day == DateTime(n.year, n.month, n.day - 1)
+            ? _('أمس الساعة $time', 'yesterday at $time')
+            : _('يوم $date الساعة $time', 'on $date at $time');
+    return _('تنبيه الطوارئ $when ما وصل لمرافقيك',
+        'Your emergency alert $when did not reach your caregivers');
   }
+
+  static const _monthsAr = [
+    'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', //
+    'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
+  ];
+  static const _monthsEn = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
 
   String get countdownTitle => _('بنتصل بالإسعاف وننبه مرافقيك',
       'Calling the ambulance and alerting your caregivers');
