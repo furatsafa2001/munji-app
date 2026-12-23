@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/munji_theme.dart';
+import '../widgets/sos_bar.dart';
 import '../widgets/vitals.dart';
 import 'capture_screen.dart';
 import 'home_screen.dart';
@@ -13,6 +14,8 @@ import 'reports_screen.dart';
 /// shipped.)
 /// Monitor is the 30-second ECG capture, which is where the patient's real
 /// trace lives; the home screen links to it.
+///
+/// The SOS button sits above the tabs, so it is one press away on all five.
 ///
 /// IndexedStack keeps every tab alive, so going to Profile and back does
 /// not throw away the live ECG trace or restart the heart-rate timers.
@@ -65,10 +68,16 @@ class _PatientShellState extends State<PatientShell> {
           ),
         ],
       ),
-      bottomNavigationBar: MunjiNavBar(
-        index: _index,
-        onTap: (i) => setState(() => _index = i),
-        items: [for (final t in tabs) MunjiNavItem(t.icon, t.label)],
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SosBar(isArabic: ar),
+          MunjiNavBar(
+            index: _index,
+            onTap: (i) => setState(() => _index = i),
+            items: [for (final t in tabs) MunjiNavItem(t.icon, t.label)],
+          ),
+        ],
       ),
     );
   }

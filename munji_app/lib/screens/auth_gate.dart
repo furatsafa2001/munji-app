@@ -8,7 +8,9 @@ import '../services/account_service.dart';
 import '../services/background_monitor.dart';
 import '../services/device_service.dart';
 import '../services/med_reminders.dart';
+import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/sos_bar.dart';
 import 'caregiver_screens.dart';
 import 'device_screen.dart';
 import 'patient_shell.dart';
@@ -178,17 +180,29 @@ class _AuthGateState extends State<AuthGate> {
           MedReminders.instance.stop();
         }
 
+        // An SOS that did not reach the server goes on being sent.
+        if (isPatient) {
+          SosAlerts.instance.start(uid);
+        } else {
+          SosAlerts.instance.stop();
+        }
+
         if (isPatient && !paired) {
-          return DeviceScreen(
-            isArabic: isArabic,
-            mode: DeviceScreenMode.setup,
-            onDone: () async {
-              await FirebaseFirestore.instance
-                  .collection('users')
-                  .doc(uid)
-                  .update({'devicePaired': true});
-              // The stream above picks the change up and swaps the screen.
-            },
+          // An emergency has nothing to do with the patch, so SOS is here too.
+          return Scaffold(
+            body: DeviceScreen(
+              isArabic: isArabic,
+              mode: DeviceScreenMode.setup,
+              onDone: () async {
+                await FirebaseFirestore.instance
+                    .collection('users')
+                    .doc(uid)
+                    .update({'devicePaired': true});
+                // The stream above picks the change up and swaps the screen.
+              },
+            ),
+            bottomNavigationBar:
+                SafeArea(top: false, child: SosBar(isArabic: isArabic)),
           );
         }
 
