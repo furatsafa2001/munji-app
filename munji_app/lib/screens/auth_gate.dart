@@ -10,8 +10,10 @@ import '../services/device_service.dart';
 import '../services/med_reminders.dart';
 import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/dnd_card.dart';
 import 'caregiver_screens.dart';
 import 'device_screen.dart';
+import 'patient_alert_screen.dart';
 import 'patient_shell.dart';
 
 /// Decides where a verified user lands.
@@ -201,16 +203,28 @@ class _AuthGateState extends State<AuthGate> {
         }
 
         if (isPatient) {
-          return PatientShell(
+          return DndFirstTime(
+            uid: uid,
             isArabic: isArabic,
-            onLocaleChanged: onLocaleChanged,
-            fullName: (data['fullName'] ?? '') as String,
+            child: PatientAlertHost(
+              patientId: uid,
+              isArabic: isArabic,
+              child: PatientShell(
+                isArabic: isArabic,
+                onLocaleChanged: onLocaleChanged,
+                fullName: (data['fullName'] ?? '') as String,
+              ),
+            ),
           );
         }
 
-        return CaregiverShell(
+        return DndFirstTime(
+          uid: uid,
           isArabic: isArabic,
-          onLocaleChanged: onLocaleChanged,
+          child: CaregiverShell(
+            isArabic: isArabic,
+            onLocaleChanged: onLocaleChanged,
+          ),
         );
       },
     );

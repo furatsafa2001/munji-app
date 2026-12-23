@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -18,6 +19,7 @@ class SosScreen extends StatefulWidget {
     super.key,
     required this.isArabic,
     this.alert,
+    this.state,
     this.call = callAmbulance,
     this.watch,
   });
@@ -26,6 +28,10 @@ class SosScreen extends StatefulWidget {
 
   /// An alert already raised: shows its state, with no countdown.
   final SosAlert? alert;
+
+  /// How sending [alert] is going, when it is not an SOS (an alert of the
+  /// AI). By default [SosAlerts] says.
+  final ValueListenable<SosSendState>? state;
 
   final Future<bool> Function() call;
   final SosWatch? watch;
@@ -186,6 +192,7 @@ class _SosScreenState extends State<SosScreen> with WidgetsBindingObserver {
                   key: ValueKey(alert.eventId),
                   alert: alert,
                   t: t,
+                  state: widget.state,
                   watch: widget.watch),
             const SizedBox(height: MunjiSpace.lg),
             if (_callFailed) ...[
@@ -193,18 +200,7 @@ class _SosScreenState extends State<SosScreen> with WidgetsBindingObserver {
                   style: MunjiText.h3.copyWith(color: MunjiColors.danger700)),
               const SizedBox(height: MunjiSpace.md),
             ],
-            ElevatedButton.icon(
-              onPressed: _call,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: MunjiColors.red,
-                foregroundColor: Colors.white,
-                minimumSize: const Size.fromHeight(64),
-              ),
-              icon: const Icon(Icons.call_rounded, size: 26),
-              label: Text(t.call,
-                  textAlign: TextAlign.center,
-                  style: MunjiText.h3.copyWith(color: Colors.white)),
-            ),
+            AmbulanceButton(isArabic: widget.isArabic, onPressed: _call),
             const SizedBox(height: MunjiSpace.xxl),
             Text(t.guidanceTitle, style: MunjiText.h3),
             const SizedBox(height: MunjiSpace.sm),
@@ -228,12 +224,39 @@ class _SosScreenState extends State<SosScreen> with WidgetsBindingObserver {
   }
 }
 
+/// The button that opens the call screen on the ambulance number.
+class AmbulanceButton extends StatelessWidget {
+  const AmbulanceButton(
+      {super.key, required this.isArabic, required this.onPressed});
+  final bool isArabic;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => ElevatedButton.icon(
+        onPressed: onPressed,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: MunjiColors.red,
+          foregroundColor: Colors.white,
+          minimumSize: const Size.fromHeight(64),
+        ),
+        icon: const Icon(Icons.call_rounded, size: 26),
+        label: Text(SosStrings(isArabic).call,
+            textAlign: TextAlign.center,
+            style: MunjiText.h3.copyWith(color: Colors.white)),
+      );
+}
+
 /// Where the alert is: being sent, sent, taken by someone, or not through.
 class _AlertStatus extends StatefulWidget {
   const _AlertStatus(
-      {super.key, required this.alert, required this.t, this.watch});
+      {super.key,
+      required this.alert,
+      required this.t,
+      this.state,
+      this.watch});
   final SosAlert alert;
   final SosStrings t;
+  final ValueListenable<SosSendState>? state;
   final SosWatch? watch;
 
   @override
@@ -242,7 +265,8 @@ class _AlertStatus extends StatefulWidget {
 
 class _AlertStatusState extends State<_AlertStatus> {
   late final _watch = widget.watch ?? SosWatch();
-  late final _state = SosAlerts.instance.stateOf(widget.alert.eventId);
+  late final _state =
+      widget.state ?? SosAlerts.instance.stateOf(widget.alert.eventId);
   StreamSubscription<Object?>? _ackSub, _linkSub;
   Timer? _again;
   SosAck? _ack;

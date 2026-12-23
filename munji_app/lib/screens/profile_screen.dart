@@ -5,6 +5,7 @@ import '../l10n/strings.dart';
 import '../services/account_service.dart';
 import '../services/input_rules.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/dnd_card.dart';
 import '../widgets/munji_widgets.dart';
 import '../l10n/device_strings.dart';
 import '../services/background_monitor.dart';
@@ -329,6 +330,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
                   ],
+                  const SizedBox(height: MunjiSpace.lg),
+                  DndCard(isArabic: widget.isArabic),
                   const SizedBox(height: 26),
                   MunjiRow(
                     icon: Icons.logout,

@@ -11,6 +11,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import 'alert_demo.dart';
 import 'firebase_options.dart';
 import 'theme/munji_theme.dart';
 import 'services/account_service.dart';
@@ -41,6 +42,10 @@ const String emulatorHost =
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (alertDemo) {
+    runApp(const AlertDemoApp());
+    return;
+  }
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
   // Never in a release build: release only allows encrypted traffic, and an

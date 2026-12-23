@@ -7,6 +7,7 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'local_notifications.dart';
 import 'med_alarms.dart';
 import 'med_schedule.dart';
 
@@ -254,7 +255,7 @@ class MedReminders with WidgetsBindingObserver {
 /// [MedNotifier] on `flutter_local_notifications`. Does nothing off Android
 /// and iOS.
 class PluginMedNotifier implements MedNotifier {
-  final _plugin = FlutterLocalNotificationsPlugin();
+  final _plugin = LocalNotifications.plugin;
   bool _ready = false;
 
   static bool get _isAndroid =>
@@ -277,17 +278,7 @@ class PluginMedNotifier implements MedNotifier {
     if (!_supported) return '';
     if (!_ready) {
       tzdata.initializeTimeZones();
-      await _plugin.initialize(
-        settings: const InitializationSettings(
-          android: AndroidInitializationSettings('ic_med_reminder'),
-          // asked when the patient adds a medicine, not at launch
-          iOS: DarwinInitializationSettings(
-            requestAlertPermission: false,
-            requestBadgePermission: false,
-            requestSoundPermission: false,
-          ),
-        ),
-      );
+      await LocalNotifications.prepare();
       _ready = true;
     }
     final name = (await FlutterTimezone.getLocalTimezone()).identifier;

@@ -15,6 +15,10 @@ class SosBar extends StatefulWidget {
   const SosBar({super.key, required this.isArabic});
   final bool isArabic;
 
+  /// The SOS screen is open. An alert of the AI does not cover it: it holds
+  /// the Cancel button, and then the ambulance call.
+  static final screenOpen = ValueNotifier(false);
+
   @override
   State<SosBar> createState() => _SosBarState();
 }
@@ -25,12 +29,20 @@ class _SosBarState extends State<SosBar> {
   Future<void> _show([SosAlert? alert]) async {
     if (_open) return;
     _open = true;
+    SosBar.screenOpen.value = true;
     await Navigator.of(context, rootNavigator: true)
         .push(MaterialPageRoute<void>(
       fullscreenDialog: true,
       builder: (_) => SosScreen(isArabic: widget.isArabic, alert: alert),
     ));
     _open = false;
+    SosBar.screenOpen.value = false;
+  }
+
+  @override
+  void dispose() {
+    if (_open) SosBar.screenOpen.value = false;
+    super.dispose();
   }
 
   @override

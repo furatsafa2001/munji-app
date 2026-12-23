@@ -33,19 +33,24 @@ class SosStrings {
   /// Says the day unless it is today: the patient may open the app days
   /// later. [now] is for tests.
   String expired(DateTime at, {DateTime? now}) {
+    final w = when(at, now: now);
+    return _('تنبيه الطوارئ $w ما وصل لمرافقيك',
+        'Your emergency alert $w did not reach your caregivers');
+  }
+
+  /// The time, with the day unless it is today.
+  String when(DateTime at, {DateTime? now}) {
     final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
     final time = '$h:${at.minute.toString().padLeft(2, '0')} '
         '${at.hour < 12 ? _('ص', 'AM') : _('م', 'PM')}';
     final n = now ?? DateTime.now();
     final day = DateTime(at.year, at.month, at.day);
     final date = '${at.day} ${(ar ? _monthsAr : _monthsEn)[at.month - 1]} ${at.year}';
-    final when = day == DateTime(n.year, n.month, n.day)
+    return day == DateTime(n.year, n.month, n.day)
         ? _('الساعة $time', 'at $time')
         : day == DateTime(n.year, n.month, n.day - 1)
             ? _('أمس الساعة $time', 'yesterday at $time')
             : _('يوم $date الساعة $time', 'on $date at $time');
-    return _('تنبيه الطوارئ $when ما وصل لمرافقيك',
-        'Your emergency alert $when did not reach your caregivers');
   }
 
   static const _monthsAr = [
