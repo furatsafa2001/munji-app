@@ -338,6 +338,28 @@ void main() {
     expect(find.text('home'), findsOneWidget);
   });
 
+  for (final ar in [true, false]) {
+    testWidgets('the question lists every symptom in order (${ar ? 'ar' : 'en'})',
+        (w) async {
+      final list = AlertStrings(ar).symptoms;
+      expect([for (final (_, s) in list.take(2)) s], ar
+          ? ['ألم أو ضغط في الصدر', 'ألم في الذراع أو الظهر أو الرقبة أو الفك']
+          : ['Chest pain or pressure', 'Pain in the arm, back, neck or jaw']);
+      expect(list, hasLength(7));
+      expect({for (final (icon, _) in list) icon}, hasLength(7));
+      await patient(w, ar: ar, size: const Size(360, 1400));
+      await raise(w, alert('pause'));
+      var y = 0.0;
+      for (final (icon, s) in list) {
+        final at = w.getCenter(find.text(s)).dy;
+        expect(at, greaterThan(y), reason: s);
+        expect(w.getCenter(find.byIcon(icon)).dy, moreOrLessEquals(at, epsilon: 1));
+        y = at;
+      }
+      await pass(w, 31);
+    });
+  }
+
   testWidgets('T3 symptoms: sent once, and the alerted screen', (w) async {
     server.answer = {'status': 'sent'};
     await patient(w);

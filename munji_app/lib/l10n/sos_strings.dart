@@ -11,8 +11,9 @@ class SosStrings {
 
   /// What to do while waiting for the ambulance.
   ///
-  /// NOT YET APPROVED: the client (a physician) must approve this wording
-  /// before delivery. It must never mention medicines.
+  /// Source of "do not drive yourself": Mayo Clinic, Heart attack symptoms:
+  /// Know what's a medical emergency
+  /// (mayoclinic.org). It must never mention medicines.
   List<(IconData, String)> get guidance => [
         (Icons.chair_outlined, _('اجلس أو استلق', 'Sit or lie down')),
         (

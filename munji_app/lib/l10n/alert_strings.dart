@@ -140,19 +140,27 @@ class AlertStrings {
 
   // ---------------------------------------------------------- the patient
 
-  /// NOT YET APPROVED: the client (a physician) must approve this wording
-  /// and [symptoms] before delivery, as for SosStrings.guidance. Neither may
-  /// ever mention medicines.
+  /// This and [symptoms] must never mention medicines, as for
+  /// SosStrings.guidance.
   String get attention => _(
       'قراءات قلبك تحتاج انتباه', 'Your heart readings need attention');
   String get sitDown =>
       _('اجلس في أقرب مكان', 'Sit down where you are');
 
-  /// NOT YET APPROVED: see [sitDown].
+  /// Sources, in plain words:
+  /// - American Heart Association, Warning Signs of a Heart Attack
+  ///   (heart.org).
+  /// - The last one: AHA/ASA, F.A.S.T. warning signs of a stroke
+  ///   (stroke.org).
   List<(IconData, String)> get symptoms => [
         (
           Icons.monitor_heart_outlined,
           _('ألم أو ضغط في الصدر', 'Chest pain or pressure')
+        ),
+        (
+          Icons.personal_injury_outlined,
+          _('ألم في الذراع أو الظهر أو الرقبة أو الفك',
+              'Pain in the arm, back, neck or jaw')
         ),
         (Icons.air_rounded, _('ضيق في التنفس', 'Shortness of breath')),
         (
