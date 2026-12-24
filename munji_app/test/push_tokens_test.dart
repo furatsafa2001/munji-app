@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/services/account_service.dart';
 import 'package:munji_app/services/push_tokens.dart';
@@ -86,12 +87,15 @@ class _FakeAuth extends Fake implements FirebaseAuth {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late FakeFirebaseFirestore db;
   late List<String> events;
   late List<String> logs;
   late _FakeSource source;
+  late List<PushTokens> runs;
 
   setUp(() async {
+    runs = [];
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
     db = FakeFirebaseFirestore();
@@ -104,9 +108,35 @@ void main() {
     await db.collection('users').doc(_uid2).set({'fcmTokens': <String>[]});
   });
 
+  // No run of one test is left listening to the app's lifecycle in the next.
+  tearDown(() {
+    for (final r in runs) {
+      r.stop();
+    }
+  });
+
   // One PushTokens is one run of the app on this phone.
-  PushTokens launch({Duration timeout = const Duration(seconds: 10)}) =>
-      PushTokens(source: source, db: db, log: logs.add, timeout: timeout);
+  PushTokens launch({Duration timeout = const Duration(seconds: 10)}) {
+    final run =
+        PushTokens(source: source, db: db, log: logs.add, timeout: timeout);
+    runs.add(run);
+    return run;
+  }
+
+  // The app goes to the background and comes back to the front.
+  Future<void> leaveAndComeBack() async {
+    for (final s in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(s);
+    }
+    await pumpEventQueue();
+  }
 
   Future<List<String>> tokens(String uid) async =>
       List<String>.from((await db.collection('users').doc(uid).get())
@@ -329,5 +359,45 @@ void main() {
     expect(events, ['deleteToken', 'getToken']);
     expect(await pending(), isNull);
     expect(await tokens(_uid2), [_tokB]);
+  });
+
+  group('F10 a failed try is tried again when the app comes back', () {
+    // Expected: no network at sign-in, nothing saved. Back in the app with
+    // the network: one getToken, and this phone's token is saved next to
+    // the other phone's. Back again: nothing to do, no getToken.
+    test('the save failed: saved on resumed', () async {
+      source.failGet = true;
+      await launch().start(_uid1);
+      expect(await tokens(_uid1), [_tokOther]);
+
+      source.failGet = false;
+      events.clear();
+      await leaveAndComeBack();
+      expect(events, ['getToken']);
+      expect(await tokens(_uid1), [_tokOther, _tokA]);
+
+      events.clear();
+      await leaveAndComeBack();
+      expect(events, isEmpty);
+    });
+
+    // Expected: with a delete pending and still failing at launch, only
+    // deleteToken is tried and nothing is added. Back in the app with the
+    // network: deleteToken first, then getToken, the flag is gone, and the
+    // new token is saved.
+    test('a delete pending: deleteToken first, then the token', () async {
+      await SharedPreferencesAsync().setBool(PushTokens.pendingDeleteKey, true);
+      source.failDelete = true;
+      await launch().start(_uid2);
+      expect(events, ['deleteToken']);
+      expect(await tokens(_uid2), isEmpty);
+
+      source.failDelete = false;
+      events.clear();
+      await leaveAndComeBack();
+      expect(events, ['deleteToken', 'getToken']);
+      expect(await pending(), isNull);
+      expect(await tokens(_uid2), [_tokB]);
+    });
   });
 }

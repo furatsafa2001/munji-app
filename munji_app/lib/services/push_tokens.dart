@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The phone's push token (FCM), behind a small interface so tests can
@@ -40,12 +40,14 @@ class FirebasePushTokenSource implements PushTokenSource {
 ///   the document), deletes the token, then signs out.
 ///
 /// No network never blocks sign-in or sign-out: every step has a time
-/// limit, and a failed save is tried again on the next launch. A failed
-/// deleteToken is remembered on the phone: on the next launch it is tried
-/// first, and no token is added until it succeeds.
+/// limit, and a failed save is tried again when the app comes back to the
+/// front, and on the next launch. A caregiver may leave the app open for
+/// days; waiting for a relaunch would leave them without alerts. A failed
+/// deleteToken is remembered on the phone: on the next try it goes first,
+/// and no token is added until it succeeds.
 ///
 /// The token never goes to the log: only "token saved" or an error code.
-class PushTokens {
+class PushTokens with WidgetsBindingObserver {
   PushTokens({
     PushTokenSource? source,
     FirebaseFirestore? db,
@@ -83,6 +85,10 @@ class PushTokens {
   // finishes late writes nothing.
   int _session = 0;
   StreamSubscription<String>? _refresh;
+  bool _observing = false;
+  // The last try did not save the token (or a delete is still pending).
+  bool _needsRetry = false;
+  bool _trying = false;
 
   /// Once per signed-in user per run; a second call for the same user does
   /// nothing. Never throws.
@@ -95,25 +101,57 @@ class PushTokens {
       (t) => _add(uid, session, t),
       onError: (Object e) => _log('[push] refresh failed: ${_code(e)}'),
     );
-
-    if (!await _clearPendingDelete()) return;
-    if (session != _session) return;
-    final String? token;
-    try {
-      token = await _source.getToken().timeout(timeout);
-    } catch (e) {
-      _log('[push] get failed: ${_code(e)}');
-      return;
+    if (!_observing) {
+      _observing = true;
+      WidgetsBinding.instance.addObserver(this);
     }
-    await _add(uid, session, token);
+    await _try(uid, session);
   }
 
-  /// Stops listening for refreshed tokens. Touches no token.
+  /// Back in the app: one more try, only if the last one did not save.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final uid = _uid;
+    if (state != AppLifecycleState.resumed || uid == null || !_needsRetry) {
+      return;
+    }
+    _try(uid, _session);
+  }
+
+  /// A pending delete first; then the token, only once nothing is pending.
+  /// One try at a time.
+  Future<void> _try(String uid, int session) async {
+    if (_trying) return;
+    _trying = true;
+    _needsRetry = true;
+    try {
+      if (!await _clearPendingDelete()) return;
+      if (session != _session) return;
+      final String? token;
+      try {
+        token = await _source.getToken().timeout(timeout);
+      } catch (e) {
+        _log('[push] get failed: ${_code(e)}');
+        return;
+      }
+      if (await _add(uid, session, token)) _needsRetry = false;
+    } finally {
+      _trying = false;
+    }
+  }
+
+  /// Stops listening for refreshed tokens and for the app coming back.
+  /// Touches no token.
   void stop() {
     _session++;
     _uid = null;
+    _needsRetry = false;
     _refresh?.cancel();
     _refresh = null;
+    if (_observing) {
+      _observing = false;
+      WidgetsBinding.instance.removeObserver(this);
+    }
   }
 
   /// Every sign-out of the app goes through here. [uid] is the user
@@ -157,17 +195,20 @@ class PushTokens {
   CollectionReference<Map<String, dynamic>> get _users =>
       _db.collection('users');
 
-  Future<void> _add(String uid, int session, String? token) async {
-    if (token == null || token.isEmpty) return;
-    if (session != _session) return;
+  /// True when the token is on the profile.
+  Future<bool> _add(String uid, int session, String? token) async {
+    if (token == null || token.isEmpty) return false;
+    if (session != _session) return false;
     try {
-      if (await _prefs.getBool(pendingDeleteKey) == true) return;
+      if (await _prefs.getBool(pendingDeleteKey) == true) return false;
       await _users.doc(uid).update({
         'fcmTokens': FieldValue.arrayUnion([token]),
       }).timeout(timeout);
       _log('[push] token saved');
+      return true;
     } catch (e) {
       _log('[push] save failed: ${_code(e)}');
+      return false;
     }
   }
 
