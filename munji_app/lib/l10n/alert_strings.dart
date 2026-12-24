@@ -1,3 +1,5 @@
+import 'package:flutter/material.dart' show IconData, Icons;
+
 import '../services/sos_call.dart';
 import 'sos_strings.dart';
 
@@ -141,27 +143,34 @@ class AlertStrings {
   /// NOT YET APPROVED: the client (a physician) must approve this wording
   /// and [symptoms] before delivery, as for SosStrings.guidance. Neither may
   /// ever mention medicines.
-  String get sitDown => _('قراءات قلبك تحتاج انتباه. اجلس في أقرب مكان.',
-      'Your heart readings need attention. Sit down where you are.');
+  String get attention => _(
+      'قراءات قلبك تحتاج انتباه', 'Your heart readings need attention');
+  String get sitDown =>
+      _('اجلس في أقرب مكان', 'Sit down where you are');
 
   /// NOT YET APPROVED: see [sitDown].
-  List<String> get symptoms => ar
-      ? const [
-          'ألم أو ضغط في الصدر',
-          'ضيق في التنفس',
-          'دوخة، أو إحساس إنك بيغمى عليك',
-          'خفقان قوي',
-          'تعرق بارد أو غثيان',
-          'ضعف مفاجئ في جهة من الجسم، أو صعوبة في الكلام',
-        ]
-      : const [
-          'Chest pain or pressure',
-          'Shortness of breath',
-          'Dizziness, or feeling about to faint',
-          'Strong pounding heartbeat',
-          'Cold sweat or nausea',
-          'Sudden weakness on one side, or trouble speaking',
-        ];
+  List<(IconData, String)> get symptoms => [
+        (
+          Icons.monitor_heart_outlined,
+          _('ألم أو ضغط في الصدر', 'Chest pain or pressure')
+        ),
+        (Icons.air_rounded, _('ضيق في التنفس', 'Shortness of breath')),
+        (
+          Icons.cyclone_outlined,
+          _('دوخة، أو إحساس إنك بيغمى عليك',
+              'Dizziness, or feeling about to faint')
+        ),
+        (
+          Icons.favorite_border_rounded,
+          _('خفقان قوي', 'Strong pounding heartbeat')
+        ),
+        (Icons.sick_outlined, _('تعرق بارد أو غثيان', 'Cold sweat or nausea')),
+        (
+          Icons.accessibility_new_outlined,
+          _('ضعف مفاجئ في جهة من الجسم، أو صعوبة في الكلام',
+              'Sudden weakness on one side, or trouble speaking')
+        ),
+      ];
 
   /// The notification while the app is not on the screen.
   String get notification => _('قراءات قلبك تحتاج انتباه، افتح منجي',
@@ -177,6 +186,7 @@ class AlertStrings {
   String get imFine => _('أنا بخير', 'I am fine');
   String secondsLeft(int s) => _('بننبه مرافقيك بعد $s ث لو ما جاوبت',
       'We alert your caregivers in $s s if you do not answer');
+  String get second => _('ثانية', 'seconds');
   String get sendingAnswer => _('نرسل جوابك', 'Sending your answer');
   String get okTitle => _('تمام', 'All right');
   String get okBody => _(

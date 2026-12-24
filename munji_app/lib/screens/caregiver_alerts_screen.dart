@@ -8,6 +8,7 @@ import '../services/alert_service.dart';
 import '../services/link_service.dart';
 import '../services/sos_call.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/munji_buttons.dart';
 import '../widgets/munji_widgets.dart';
 import '../widgets/vitals.dart' show DetailHeader;
 import 'sos_screen.dart' show AmbulanceButton;
@@ -424,7 +425,10 @@ class _AlertScreenState extends State<AlertScreen> {
   Widget build(BuildContext context) {
     final e = _event?.withReply(_ackReply).withReply(_ambulanceReply);
     return Scaffold(
-      backgroundColor: MunjiColors.bg,
+      backgroundColor: MunjiColors.alertBg,
+      bottomNavigationBar: e == null || e.isTech || e.isPatientOk
+          ? null
+          : _actions(e),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(MunjiSpace.lg),
@@ -496,16 +500,6 @@ class _AlertScreenState extends State<AlertScreen> {
       if (ack != null && tookIt != null && tookIt != widget.uid)
         Text(t.ackedBefore(ack.byName), style: MunjiText.body),
       if (_actionFailed) ...[gap, MunjiError(t.actionFailed)],
-      if (ack == null && !e.isClosed) ...[
-        gap,
-        ElevatedButton(
-          onPressed: _busy ? null : _ack,
-          style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(64)),
-          child: Text(t.onMyWay,
-              textAlign: TextAlign.center,
-              style: MunjiText.h3.copyWith(color: Colors.white)),
-        ),
-      ],
       if (ambulance != null) ...[
         gap,
         Text(
@@ -541,15 +535,25 @@ class _AlertScreenState extends State<AlertScreen> {
           ),
         ),
       ],
-      gap,
-      if (_callFailed) ...[
-        Text(SosStrings(widget.isArabic).callFailed,
-            style: MunjiText.h3.copyWith(color: MunjiColors.danger700)),
-        const SizedBox(height: MunjiSpace.md),
-      ],
-      AmbulanceButton(isArabic: widget.isArabic, onPressed: _call),
     ];
   }
+
+  Widget _actions(AlertEvent e) => MunjiActionZone(
+        children: [
+          if (_callFailed)
+            Text(SosStrings(widget.isArabic).callFailed,
+                textAlign: TextAlign.center,
+                style:
+                    MunjiText.alertBody.copyWith(color: MunjiColors.attention)),
+          AmbulanceButton(isArabic: widget.isArabic, onPressed: _call),
+          if (e.ack == null && !e.isClosed)
+            MunjiBigButton(
+                text: t.onMyWay,
+                icon: Icons.check_rounded,
+                kind: MunjiButtonKind.tonal,
+                onPressed: _busy ? null : _ack),
+        ],
+      );
 
   /// The contract has no name in `ambulance`, only the id: a caregiver may
   /// not read another's. The one who took the alert is known by name.

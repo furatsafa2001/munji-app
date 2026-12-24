@@ -173,7 +173,7 @@ class _DemoWatch implements SosWatch {
   @override
   Stream<SosAck?> ack(SosAlert a) async* {
     await Future<void>.delayed(const Duration(seconds: 6));
-    yield const SosAck('سارة');
+    yield SosAck('سارة', at: DateTime.now());
   }
 
   @override

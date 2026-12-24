@@ -292,7 +292,7 @@ void main() {
   void expectAlerted() {
     expect(find.text('تم تنبيه مرافقيك'), findsOneWidget);
     expect(find.text('اتصل بالإسعاف 997'), findsOneWidget);
-    for (final line in sos.guidance) {
+    for (final (_, line) in sos.guidance) {
       expect(find.text(line), findsOneWidget);
     }
     expect(find.text(t.imFine), findsNothing);
@@ -312,8 +312,8 @@ void main() {
     await patient(w);
     await raise(w, alert('sustained_bradycardia'));
     expect(buzz, greaterThan(0));
-    expect(find.text('قراءات قلبك تحتاج انتباه. اجلس في أقرب مكان.'),
-        findsOneWidget);
+    expect(find.text('قراءات قلبك تحتاج انتباه'), findsOneWidget);
+    expect(find.text('اجلس في أقرب مكان'), findsOneWidget);
     expect(find.text('تحس بأي من هذي؟'), findsOneWidget);
     expect(find.text(t.secondsLeft(30)), findsOneWidget);
     await pass(w, 4);

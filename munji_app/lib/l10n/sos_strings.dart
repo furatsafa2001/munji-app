@@ -1,3 +1,5 @@
+import 'package:flutter/material.dart' show IconData, Icons;
+
 import '../services/sos_call.dart';
 
 /// Every text of the SOS button and its screens.
@@ -11,19 +13,21 @@ class SosStrings {
   ///
   /// NOT YET APPROVED: the client (a physician) must approve this wording
   /// before delivery. It must never mention medicines.
-  List<String> get guidance => ar
-      ? const [
-          'اجلس أو استلق',
-          'لا تسوق بنفسك',
-          'افتح الباب لو تقدر',
-          'خل الجوال جنبك',
-        ]
-      : const [
-          'Sit or lie down',
-          'Do not drive yourself',
-          'Unlock the door if you can',
-          'Keep your phone next to you',
-        ];
+  List<(IconData, String)> get guidance => [
+        (Icons.chair_outlined, _('اجلس أو استلق', 'Sit or lie down')),
+        (
+          Icons.directions_car_outlined,
+          _('لا تسوق بنفسك', 'Do not drive yourself')
+        ),
+        (
+          Icons.door_front_door_outlined,
+          _('افتح الباب لو تقدر', 'Unlock the door if you can')
+        ),
+        (
+          Icons.smartphone_outlined,
+          _('خل الجوال جنبك', 'Keep your phone next to you')
+        ),
+      ];
 
   String get button => _('طوارئ', 'Emergency');
   String get buttonLabel => _('زر الطوارئ SOS', 'SOS emergency button');
@@ -71,6 +75,10 @@ class SosStrings {
   String get afterTitle => _('الطوارئ', 'Emergency');
   String get sending => _('جاري تنبيه مرافقيك', 'Alerting your caregivers');
   String get sent => _('تم تنبيه مرافقيك', 'Your caregivers were alerted');
+  String get waiting => _('ننتظر واحد منهم يستلم',
+      'Waiting for one of them to take it');
+  String get stepSent => _('انرسل التنبيه', 'The alert was sent');
+  String get stepTaken => _('مرافق يستلم', 'A caregiver takes it');
   String get failed => _('ما قدرنا ننبه مرافقيك للحين، نحاول من جديد',
       'We could not alert your caregivers yet, trying again');
   String get noCaregiver =>

@@ -9,6 +9,7 @@ import '../services/alert_service.dart';
 import '../services/sos_call.dart';
 import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/munji_buttons.dart';
 import '../widgets/sos_bar.dart';
 import 'sos_screen.dart';
 
@@ -316,107 +317,86 @@ class _PatientAlertScreenState extends State<PatientAlertScreen> {
       };
 
   // The buttons stay in reach whatever the text size; the rest scrolls.
-  Widget _question() => Scaffold(
-        backgroundColor: MunjiColors.bg,
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(MunjiSpace.lg),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: ListView(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(MunjiSpace.lg),
-                        decoration: BoxDecoration(
-                          color: MunjiColors.warn50,
-                          borderRadius: BorderRadius.circular(MunjiRadius.r3),
-                          border: Border.all(color: MunjiColors.warn200),
-                        ),
-                        child: Text(t.sitDown,
-                            style: MunjiText.h2
-                                .copyWith(color: MunjiColors.warn700)),
-                      ),
-                      const SizedBox(height: MunjiSpace.xl),
-                      Text(t.feelAny, style: MunjiText.h1),
-                      const SizedBox(height: MunjiSpace.sm),
-                      for (final s in t.symptoms)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                              vertical: MunjiSpace.sm),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Padding(
-                                padding: EdgeInsets.only(top: 6),
-                                child: Icon(Icons.circle,
-                                    size: 10, color: MunjiColors.orange),
-                              ),
-                              const SizedBox(width: MunjiSpace.md),
-                              Expanded(child: Text(s, style: MunjiText.h3)),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: MunjiSpace.md),
-                Text(t.secondsLeft(_session.left),
-                    textAlign: TextAlign.center,
-                    style: MunjiText.body.copyWith(color: MunjiColors.slate)),
-                const SizedBox(height: MunjiSpace.md),
-                _BigButton(
-                    text: t.haveSymptoms,
-                    color: MunjiColors.red,
-                    onPressed: () => _session.answer(PatientAnswer.symptoms)),
-                const SizedBox(height: MunjiSpace.md),
-                _BigButton(
-                    text: t.imFine,
-                    color: MunjiColors.ok700,
-                    onPressed: () => _session.answer(PatientAnswer.ok)),
-              ],
-            ),
-          ),
+  Widget _question() {
+    final symptoms = t.symptoms;
+    return Scaffold(
+      backgroundColor: MunjiColors.alertBg,
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(MunjiSpace.lg),
+          children: [
+            _Countdown(seconds: _session.left, unit: t.second),
+            Text(t.secondsLeft(_session.left),
+                textAlign: TextAlign.center, style: MunjiText.alertSmall),
+            const SizedBox(height: MunjiSpace.lg),
+            Text(t.attention,
+                textAlign: TextAlign.center, style: MunjiText.alertTitle),
+            const SizedBox(height: MunjiSpace.xs),
+            Text(t.sitDown,
+                textAlign: TextAlign.center,
+                style: MunjiText.alertBody
+                    .copyWith(color: MunjiColors.alertText2)),
+            const SizedBox(height: MunjiSpace.xl),
+            Text(t.feelAny, style: MunjiText.alertTitle),
+            for (final (i, (icon, text)) in symptoms.indexed)
+              AlertLine(
+                  icon: Icon(icon, size: 24, color: MunjiColors.attentionIcon),
+                  text: text,
+                  last: i == symptoms.length - 1),
+          ],
         ),
-      );
+      ),
+      bottomNavigationBar: MunjiActionZone(
+        children: [
+          MunjiBigButton(
+              text: t.haveSymptoms,
+              icon: Icons.priority_high_rounded,
+              onPressed: () => _session.answer(PatientAnswer.symptoms)),
+          MunjiBigButton(
+              text: t.imFine,
+              icon: Icons.check_rounded,
+              kind: MunjiButtonKind.tonal,
+              onPressed: () => _session.answer(PatientAnswer.ok)),
+        ],
+      ),
+    );
+  }
 
   Widget _answering() => Scaffold(
-        backgroundColor: MunjiColors.bg,
+        backgroundColor: MunjiColors.alertBg,
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const CircularProgressIndicator(),
+              const CircularProgressIndicator(color: MunjiColors.calm),
               const SizedBox(height: MunjiSpace.xl),
-              Text(t.sendingAnswer, style: MunjiText.h3),
+              Text(t.sendingAnswer, style: MunjiText.alertTitle),
             ],
           ),
         ),
       );
 
   Widget _ok() => Scaffold(
-        backgroundColor: MunjiColors.bg,
+        backgroundColor: MunjiColors.alertBg,
         body: SafeArea(
           child: Center(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(MunjiSpace.xxl),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Icon(Icons.check_circle_rounded,
-                      size: 72, color: MunjiColors.ok700),
+                  const Icon(Icons.check_circle_outline_rounded,
+                      size: 72, color: MunjiColors.calm),
                   const SizedBox(height: MunjiSpace.lg),
                   Semantics(
                     liveRegion: true,
                     child: Text('${t.okTitle}. ${t.okBody}',
-                        textAlign: TextAlign.center, style: MunjiText.h2),
+                        textAlign: TextAlign.center,
+                        style: MunjiText.alertTitle),
                   ),
                   const SizedBox(height: MunjiSpace.xxl),
-                  ElevatedButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: Text(t.done),
-                  ),
+                  MunjiBackPill(
+                      text: t.done,
+                      onPressed: () => Navigator.of(context).pop()),
                 ],
               ),
             ),
@@ -425,23 +405,81 @@ class _PatientAlertScreenState extends State<PatientAlertScreen> {
       );
 }
 
-class _BigButton extends StatelessWidget {
-  const _BigButton(
-      {required this.text, required this.color, required this.onPressed});
-  final String text;
-  final Color color;
-  final VoidCallback onPressed;
+/// The seconds left, in a circle with a halo that slowly grows and shrinks.
+class _Countdown extends StatefulWidget {
+  const _Countdown({required this.seconds, required this.unit});
+  final int seconds;
+  final String unit;
 
   @override
-  Widget build(BuildContext context) => ElevatedButton(
-        onPressed: onPressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: color,
-          foregroundColor: Colors.white,
-          minimumSize: const Size.fromHeight(72),
+  State<_Countdown> createState() => _CountdownState();
+}
+
+class _CountdownState extends State<_Countdown>
+    with SingleTickerProviderStateMixin {
+  static const _size = 108.0, _halo = 14.0;
+
+  // Two seconds each way.
+  late final _breath =
+      AnimationController(vsync: this, duration: const Duration(seconds: 2));
+  late final _grow = CurvedAnimation(parent: _breath, curve: Curves.easeInOut);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _breath.value = 0;
+    } else if (!_breath.isAnimating) {
+      _breath.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _grow.dispose();
+    _breath.dispose();
+    super.dispose();
+  }
+
+  // The sentence under it says the same to a screen reader.
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: SizedBox(
+          height: _size + 2 * _halo + MunjiSpace.lg,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              ScaleTransition(
+                scale: Tween(begin: 1.0, end: (_size + 2 * _halo) / _size)
+                    .animate(_grow),
+                child: Container(
+                  width: _size,
+                  height: _size,
+                  decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: MunjiColors.attentionIcon.withValues(alpha: 0.2)),
+                ),
+              ),
+              Container(
+                width: _size,
+                height: _size,
+                padding: const EdgeInsets.all(MunjiSpace.lg),
+                decoration: const BoxDecoration(
+                    shape: BoxShape.circle, color: MunjiColors.attentionBg),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    children: [
+                      Text('${widget.seconds}', style: MunjiText.alertCount),
+                      Text(widget.unit,
+                          style: MunjiText.alertSmall
+                              .copyWith(color: MunjiColors.attention)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-        child: Text(text,
-            textAlign: TextAlign.center,
-            style: MunjiText.h2.copyWith(color: Colors.white)),
       );
 }

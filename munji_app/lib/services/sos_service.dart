@@ -353,10 +353,13 @@ class PhoneSosAlerts with WidgetsBindingObserver implements SosAlerts {
 
 /// A caregiver took the alert: `ack` {by, byName, at} on the event.
 class SosAck {
-  const SosAck(this.name);
+  const SosAck(this.name, {this.at});
 
   /// Empty when the server sent no name.
   final String name;
+
+  /// When it was taken, if the server says.
+  final DateTime? at;
 }
 
 /// What the server says about an alert, for the screen after an SOS.
@@ -373,8 +376,12 @@ class SosWatch {
       .doc(a.eventId)
       .snapshots()
       .map((d) => switch (d.data()?['ack']) {
-            {'byName': final String name} => SosAck(name.trim()),
-            Map() => const SosAck(''),
+            final Map ack => SosAck(
+                switch (ack['byName']) { final String n => n.trim(), _ => '' },
+                at: switch (ack['at']) {
+                  final Timestamp t => t.toDate(),
+                  _ => null,
+                }),
             _ => null,
           });
 

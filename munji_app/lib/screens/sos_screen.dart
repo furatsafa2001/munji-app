@@ -8,6 +8,7 @@ import '../l10n/sos_strings.dart';
 import '../services/sos_call.dart';
 import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/munji_buttons.dart';
 
 /// The countdown from 5, then the state of the alert.
 ///
@@ -146,19 +147,14 @@ class _SosScreenState extends State<SosScreen> with WidgetsBindingObserver {
                     textAlign: TextAlign.center,
                     style: MunjiText.body.copyWith(color: Colors.white)),
                 const SizedBox(height: MunjiSpace.lg),
-                ElevatedButton(
+                MunjiBigButton(
+                  text: t.cancel,
+                  icon: Icons.close_rounded,
+                  kind: MunjiButtonKind.onRed,
                   onPressed: () {
                     _tick?.cancel();
                     Navigator.of(context).pop();
                   },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: MunjiColors.danger700,
-                    minimumSize: const Size.fromHeight(80),
-                  ),
-                  child: Text(t.cancel,
-                      style:
-                          MunjiText.h1.copyWith(color: MunjiColors.danger700)),
                 ),
               ],
             ),
@@ -168,60 +164,89 @@ class _SosScreenState extends State<SosScreen> with WidgetsBindingObserver {
 
   Widget _after() {
     final alert = _alert;
+    final guidance = t.guidance;
     return Scaffold(
-      backgroundColor: MunjiColors.bg,
+      backgroundColor: MunjiColors.alertBg,
       appBar: AppBar(
-        backgroundColor: MunjiColors.bg,
+        backgroundColor: MunjiColors.alertBg,
+        surfaceTintColor: Colors.transparent,
         automaticallyImplyLeading: false,
-        title: Text(t.afterTitle, style: MunjiText.h2),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(t.close, style: MunjiText.body),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(MunjiSpace.lg),
+        toolbarHeight: 64,
+        titleSpacing: MunjiSpace.lg,
+        title: Row(
           children: [
-            if (alert == null)
-              _StatusCard(text: t.sending, busy: true)
-            else
-              _AlertStatus(
-                  key: ValueKey(alert.eventId),
-                  alert: alert,
-                  t: t,
-                  state: widget.state,
-                  watch: widget.watch),
-            const SizedBox(height: MunjiSpace.lg),
-            if (_callFailed) ...[
-              Text(t.callFailed,
-                  style: MunjiText.h3.copyWith(color: MunjiColors.danger700)),
-              const SizedBox(height: MunjiSpace.md),
-            ],
-            AmbulanceButton(isArabic: widget.isArabic, onPressed: _call),
-            const SizedBox(height: MunjiSpace.xxl),
-            Text(t.guidanceTitle, style: MunjiText.h3),
-            const SizedBox(height: MunjiSpace.sm),
-            for (final line in t.guidance)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: MunjiSpace.sm),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(Icons.check_circle_outline_rounded,
-                        size: 22, color: MunjiColors.blue),
-                    const SizedBox(width: MunjiSpace.md),
-                    Expanded(child: Text(line, style: MunjiText.h3)),
-                  ],
-                ),
-              ),
+            MunjiBackPill(
+                text: t.close, onPressed: () => Navigator.of(context).pop()),
+            const SizedBox(width: MunjiSpace.lg),
+            Expanded(child: Text(t.afterTitle, style: MunjiText.alertTitle)),
           ],
         ),
       ),
+      body: ListView(
+        padding: const EdgeInsets.all(MunjiSpace.lg),
+        children: [
+          if (alert == null)
+            _Status(text: t.sending, busy: true)
+          else
+            _AlertStatus(
+                key: ValueKey(alert.eventId),
+                alert: alert,
+                t: t,
+                state: widget.state,
+                watch: widget.watch),
+          const SizedBox(height: MunjiSpace.xxl),
+          Text(t.guidanceTitle, style: MunjiText.alertSmall),
+          for (final (i, (icon, line)) in guidance.indexed)
+            AlertLine(
+              icon: icon == Icons.directions_car_outlined
+                  ? const _NoCar()
+                  : Icon(icon, size: 24, color: MunjiColors.calm),
+              text: line,
+              last: i == guidance.length - 1,
+            ),
+        ],
+      ),
+      bottomNavigationBar: MunjiActionZone(
+        children: [
+          if (_callFailed)
+            Text(t.callFailed,
+                textAlign: TextAlign.center,
+                style:
+                    MunjiText.alertBody.copyWith(color: MunjiColors.attention)),
+          AmbulanceButton(isArabic: widget.isArabic, onPressed: _call),
+        ],
+      ),
     );
   }
+}
+
+/// A car with a line through it. Material has none.
+class _NoCar extends StatelessWidget {
+  const _NoCar();
+
+  @override
+  Widget build(BuildContext context) => const CustomPaint(
+        foregroundPainter: _Slash(),
+        child: Icon(Icons.directions_car_outlined,
+            size: 24, color: MunjiColors.calm),
+      );
+}
+
+class _Slash extends CustomPainter {
+  const _Slash();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final a = Offset(size.width * .1, size.height * .1);
+    final b = Offset(size.width * .9, size.height * .9);
+    final line = Paint()..strokeCap = StrokeCap.round;
+    canvas.drawLine(
+        a, b, line..color = MunjiColors.alertBg..strokeWidth = 5);
+    canvas.drawLine(a, b, line..color = MunjiColors.calm..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(_Slash old) => false;
 }
 
 /// The button that opens the call screen on the ambulance number.
@@ -232,18 +257,10 @@ class AmbulanceButton extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => ElevatedButton.icon(
-        onPressed: onPressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: MunjiColors.red,
-          foregroundColor: Colors.white,
-          minimumSize: const Size.fromHeight(64),
-        ),
-        icon: const Icon(Icons.call_rounded, size: 26),
-        label: Text(SosStrings(isArabic).call,
-            textAlign: TextAlign.center,
-            style: MunjiText.h3.copyWith(color: Colors.white)),
-      );
+  Widget build(BuildContext context) => MunjiBigButton(
+      text: SosStrings(isArabic).call,
+      icon: Icons.call_rounded,
+      onPressed: onPressed);
 }
 
 /// Where the alert is: being sent, sent, taken by someone, or not through.
@@ -309,76 +326,179 @@ class _AlertStatusState extends State<_AlertStatus> {
           final t = widget.t;
           final ack = _ack;
           if (ack != null) {
-            return _StatusCard(
-                text: t.acked(ack.name),
-                icon: Icons.how_to_reg_rounded,
-                color: MunjiColors.ok700);
+            return _taken(
+                _Status(text: t.acked(ack.name), icon: Icons.how_to_reg_outlined),
+                ack);
           }
           if (state == SosSendState.expired) {
-            return _StatusCard(
+            return _Status(
                 text: t.expired(widget.alert.detectedAt),
                 icon: Icons.error_outline_rounded,
-                color: MunjiColors.danger700);
+                calm: false);
           }
           if (_hasCaregiver == false) {
-            return _StatusCard(
+            return _Status(
                 text: t.noCaregiver,
                 icon: Icons.person_off_outlined,
-                color: MunjiColors.warn700);
+                calm: false);
           }
           return switch (state) {
-            SosSendState.sending => _StatusCard(text: t.sending, busy: true),
-            SosSendState.sent => _StatusCard(
-                text: t.sent,
-                icon: Icons.check_circle_rounded,
-                color: MunjiColors.ok700),
-            SosSendState.failed => _StatusCard(
+            SosSendState.sending => _Status(text: t.sending, busy: true),
+            SosSendState.sent => _taken(
+                _Status(
+                    text: t.sent,
+                    sub: t.waiting,
+                    icon: Icons.notifications_active_outlined),
+                null),
+            SosSendState.failed => _Status(
                 text: t.failed,
                 icon: Icons.sync_problem_rounded,
-                color: MunjiColors.warn700),
+                calm: false),
             SosSendState.expired => const SizedBox.shrink(), // above
           };
         },
       );
+
+  /// [status] with the two steps, only once the alert is really sent. The
+  /// phone does not know when that was, so the time is the alert's own.
+  Widget _taken(Widget status, SosAck? ack) {
+    final t = widget.t;
+    final at = ack?.at;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        status,
+        const SizedBox(height: MunjiSpace.xl),
+        _Step(
+            text: t.stepSent, sub: t.when(widget.alert.detectedAt), done: true),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Container(
+              width: 2,
+              height: MunjiSpace.md,
+              margin: const EdgeInsetsDirectional.only(start: 24),
+              color: MunjiColors.calmBorder),
+        ),
+        _Step(
+            text: t.stepTaken,
+            sub: [
+              if (ack != null && ack.name.isNotEmpty) ack.name,
+              if (at != null) t.when(at),
+            ].join(t.ar ? '، ' : ', '),
+            done: ack != null),
+      ],
+    );
+  }
 }
 
-class _StatusCard extends StatelessWidget {
-  const _StatusCard({
+/// A step of the alert: its dot is full with a check once it happened.
+class _Step extends StatelessWidget {
+  const _Step({required this.text, required this.sub, required this.done});
+  final String text, sub;
+  final bool done;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+        child: Semantics(
+          checked: done,
+          child: Row(
+            children: [
+              SizedBox(
+                width: 50, // under the circle of the status
+                child: Center(
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: done ? MunjiColors.calm : null,
+                      border: Border.all(
+                          color:
+                              done ? MunjiColors.calm : MunjiColors.calmBorder,
+                          width: 2),
+                    ),
+                    child: done
+                        ? const Icon(Icons.check_rounded,
+                            size: 16, color: Colors.white)
+                        : null,
+                  ),
+                ),
+              ),
+              const SizedBox(width: MunjiSpace.md),
+              Expanded(
+                child: Wrap(
+                  spacing: MunjiSpace.sm,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(text,
+                        style: done
+                            ? MunjiText.alertBody
+                            : MunjiText.alertBody
+                                .copyWith(color: MunjiColors.alertText2)),
+                    if (sub.isNotEmpty) Text(sub, style: MunjiText.alertSmall),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _Status extends StatelessWidget {
+  const _Status({
     required this.text,
+    this.sub,
     this.icon,
-    this.color = MunjiColors.blue,
+    this.calm = true,
     this.busy = false,
   });
   final String text;
+  final String? sub;
   final IconData? icon;
-  final Color color;
+
+  /// False when the patient should know that something is not right.
+  final bool calm;
   final bool busy;
 
   @override
   Widget build(BuildContext context) => Semantics(
         liveRegion: true,
-        child: Container(
-          padding: const EdgeInsets.all(MunjiSpace.xl),
-          decoration: BoxDecoration(
-            color: MunjiColors.surface,
-            borderRadius: BorderRadius.circular(MunjiRadius.r3),
-            border: Border.all(color: MunjiColors.line),
-          ),
-          child: Row(
-            children: [
-              if (busy)
-                const SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: CircularProgressIndicator(strokeWidth: 3))
-              else
-                Icon(icon, size: 30, color: color),
-              const SizedBox(width: MunjiSpace.lg),
-              Expanded(
-                  child:
-                      Text(text, style: MunjiText.h3.copyWith(color: color))),
-            ],
-          ),
+        child: Row(
+          children: [
+            Container(
+              width: 50,
+              height: 50,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: calm ? MunjiColors.calmBg : MunjiColors.attentionBg,
+                border: calm ? Border.all(color: MunjiColors.calmBorder) : null,
+              ),
+              child: busy
+                  ? const Padding(
+                      padding: EdgeInsets.all(MunjiSpace.md),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 3, color: MunjiColors.calm))
+                  : Icon(icon,
+                      size: 26,
+                      color:
+                          calm ? MunjiColors.calm : MunjiColors.attentionIcon),
+            ),
+            const SizedBox(width: MunjiSpace.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(text,
+                      style: calm
+                          ? MunjiText.alertTitle
+                          : MunjiText.alertTitle
+                              .copyWith(color: MunjiColors.attention)),
+                  if (sub case final s?) Text(s, style: MunjiText.alertSmall),
+                ],
+              ),
+            ),
+          ],
         ),
       );
 }

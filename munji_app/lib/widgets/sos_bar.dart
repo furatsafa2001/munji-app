@@ -4,6 +4,7 @@ import '../l10n/sos_strings.dart';
 import '../screens/sos_screen.dart';
 import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
+import 'munji_buttons.dart';
 
 /// The SOS button: a red bar above the tabs, on every one of them. One press
 /// starts the countdown, which is what protects from a press by mistake.
@@ -81,19 +82,10 @@ class _SosBarState extends State<SosBar> {
             label: t.buttonLabel,
             excludeSemantics: true,
             onTap: _show,
-            child: ElevatedButton.icon(
-              onPressed: _show,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: MunjiColors.red,
-                foregroundColor: Colors.white,
-                minimumSize: const Size.fromHeight(56),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(MunjiRadius.r4)),
-              ),
-              icon: const Icon(Icons.emergency_rounded, size: 26),
-              label: Text('SOS  ${t.button}',
-                  style: MunjiText.h2.copyWith(color: Colors.white)),
-            ),
+            child: MunjiBigButton(
+                text: 'SOS  ${t.button}',
+                icon: Icons.emergency_rounded,
+                onPressed: _show),
           ),
         ],
       ),

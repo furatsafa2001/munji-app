@@ -217,7 +217,7 @@ void main() {
     await w.pump(const Duration(minutes: 5));
     expect(phone.requests, hasLength(1));
     expect(phone.dialled, hasLength(1));
-    for (final line in t.guidance) {
+    for (final (_, line) in t.guidance) {
       expect(find.text(line), findsOneWidget);
     }
   });
