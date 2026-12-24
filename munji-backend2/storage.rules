@@ -2,7 +2,8 @@ rules_version = '2';
 
 // MUNJI — Cloud Storage rules
 //
-// One path holds ECG recordings: patients/{patientId}/recordings/{id}.ecg
+// One path holds ECG recordings: patients/{patientId}/recordings/{id}.ecg,
+// both the patient's manual recordings and the strips saved with an alert.
 // The patient uploads and deletes their own files. A linked caregiver
 // reads them. The link is checked against the same caregiverIds list that
 // firestore.rules trusts, so there is one source of truth for access.
@@ -29,14 +30,29 @@ service firebase.storage {
       allow read: if canRead(patientId);
 
       // Shape is checked here; the finalize trigger checks the content
-      // (header, sample count, exact size) and deletes anything invalid.
-      // Event strips (kind 'event') open in month 3 with the alert layer.
+      // (header, sample count, exact size, flags) and deletes anything
+      // invalid.
+      //   manual  format version 1, 30 s: 15,032 bytes
+      //   event   an alert's strip, format version 2, at most 60 s:
+      //           32 + 3 x 15,000 = 45,032 bytes. It names its alert: the
+      //           eventId the phone made for it (32 lowercase hex).
+      function isManual() {
+        return request.resource.metadata.kind == 'manual'
+               && request.resource.size <= 32 * 1024;
+      }
+
+      function isStrip() {
+        return request.resource.metadata.kind == 'event'
+               && request.resource.size <= 45032
+               // a strip without eventId errors here, and an error denies
+               && request.resource.metadata.eventId.matches('^[0-9a-f]{32}$');
+      }
+
       allow create: if resource == null
                     && isPatient(patientId)
                     && fileName.matches('^[A-Za-z0-9_-]{8,64}[.]ecg$')
-                    && request.resource.size <= 32 * 1024
                     && request.resource.contentType == 'application/octet-stream'
-                    && request.resource.metadata.kind == 'manual';
+                    && (isManual() || isStrip());
 
       allow update: if false;                // recordings are immutable
       allow delete: if isPatient(patientId);

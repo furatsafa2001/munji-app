@@ -148,33 +148,43 @@ shown as not current.
 
 Created by `onRecordingUploaded` only after the `.ecg` file passes
 validation. File: `patients/{patientId}/recordings/{recordingId}.ecg`
-(format in `functions/src/ecgFormat.js`).
+(format in `functions/src/ecgFormat.js`: version 1 for `manual`, version 2
+for `event`). An `event` recording is an alert's strip: the ECG from 30 s
+before the alert to 30 s after it, with its gaps marked, never filled.
 
 | Field | Type | Writer | Notes |
 |---|---|---|---|
-| `kind` | string | server | `manual` (30 s) \| `event` (60 s, month 3) |
-| `eventId` | string? | server | event strips only |
-| `startedAt` | timestamp | server | from the file header |
-| `durationSec` | number | server | 30 \| 60 |
+| `kind` | string | server | `manual` (30 s) \| `event` (an alert's strip, at most 60 s) |
+| `eventId` | string? | server | event strips only: the alert's id, `users/{uid}/events/{eventId}` (32 lowercase hex, upload metadata) |
+| `startedAt` | timestamp | server | from the file header: the first sample, even a missing one |
+| `durationSec` | number | server | `manual`: 30. `event`: its real length, samples / 250 (up to 60, may be fractional) |
+| `complete` | bool | server | event strips only. `false`: the wear ended before the window's end, so the strip is shorter |
+| `missingSamples` | int | server | event strips only. Samples marked missing in the file (Bluetooth, patch or intended gap) |
 | `sampleRateHz` | number | server | 250 |
 | `uvPerLsb` | number | server | from the file header |
 | `storagePath` | string | server | |
 | `avgHr` | number? | server | from upload metadata |
 | `rmssd` | number? | server | HRV over the recording, ms, from upload metadata. Premature beats are left out; null when too few clean beats or too many irregular ones. This is the only HRV the app shows (home screens and reports) |
 | `deviceSerial`, `firmware` | string? | server | traceability |
-| `resultCode`, `resultTier`, `modelVersion` | string? | server | null until inference |
+| `resultCode`, `resultTier`, `modelVersion` | string? | server | `manual`: null. `event`: from upload metadata (`alertKind`, e.g. `VF/VT`; `tier`, `emergent` \| `urgent`; `modelVersion`), null when missing or not of that shape. The model's confidence is never stored |
 | `saved` | bool | **patient** | the only field a client may change |
 | `createdAt` | timestamp | server | |
 
-Unsaved recordings are deleted 90 days after `createdAt` by
-`purgeRecordingsDaily`. Deleting the file deletes the document.
+Unsaved recordings, strips included, are deleted 90 days after `createdAt`
+by `purgeRecordingsDaily`. Deleting the file deletes the document. Strips
+count in `daily.recordingsCount` like manual recordings.
 
 ### `events/{eventId}`
 
 Server only. Structure ready, used in month 3: `type`, `tier`
 (`warn`/`crit`/`tech`), `source` (`rule`/`model`), `startedAt`, `endedAt`,
 `hrAtEvent`, `modelVersion`, `recordingId`, `outcome { alertSentAt, ackAt,
-ackBy, escalatedAt }`.
+ackBy, escalatedAt }`. The alert contract of 23 December 2026 replaces this
+list when the alert functions land.
+
+| Field | Type | Writer | Notes |
+|---|---|---|---|
+| `stripId` | string? | server | the alert's strip, `recordings/{stripId}`. Written by whichever comes second: `onRecordingUploaded` when the alert is already there, or `alert_raise` when the strip came first. The first strip wins; it never changes after |
 
 ### `hourly/{yyyyMMddHH}`
 

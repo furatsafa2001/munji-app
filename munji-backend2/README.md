@@ -57,7 +57,7 @@ and account deletion work from one path (full field list in
 |---|---|
 | `users/{uid}` | patient and caregiver profiles |
 | `users/{uid}/device/current` | paired patch: connection, battery, charging, latest HR and HRV for the caregiver |
-| `users/{uid}/recordings/{id}` | ECG capture metadata; the file is in Storage |
+| `users/{uid}/recordings/{id}` | ECG capture metadata (manual recordings and alert strips); the file is in Storage |
 | `users/{uid}/hourly/{yyyyMMddHH}` | hourly summary written by the phone |
 | `users/{uid}/daily/{yyyyMMdd}` | daily summary built by a function |
 | `linkCodes` | 6-digit pairing code, server-only |
@@ -91,7 +91,7 @@ today and closes a hole you'd never think to look for.
 
 | Function | Trigger | Does |
 |---|---|---|
-| `onRecordingUploaded` | Storage finalize | validates the `.ecg`, creates `users/{uid}/recordings/{id}` |
+| `onRecordingUploaded` | Storage finalize | validates the `.ecg`, creates `users/{uid}/recordings/{id}`; for an alert strip, writes `stripId` into its alert if the alert is there |
 | `onRecordingDeleted` | Storage delete | removes the document |
 | `purgeRecordingsDaily` | 03:00 Riyadh | deletes unsaved recordings after 90 days |
 | `onHourlyCreated` | Firestore create | rebuilds `users/{uid}/daily/{day}` |
@@ -107,9 +107,17 @@ All run in `me-central1` (Doha). The bucket name comes from `functions/.env`
 npm --prefix functions install
 npm run test:functions     # unit tests, no emulator needed
 npm run test:links         # linking against the Firestore emulator
+npm run test:recordings    # the recording trigger against the Firestore and Storage emulators
 npm run emu                # now also starts functions + storage
 npm run seed               # uploads a sample recording; the trigger validates it
 ```
+
+**Alert strips.** When the decision layer raises an alert it keeps the ECG
+from 30 s before to 30 s after it. The app uploads it as an `event`
+recording: format version 2 (`ecgFormat.js`), at most 60 s, gaps marked
+and never filled, the alert's `eventId` in the upload metadata. The
+trigger checks it like a manual recording, stores the model's result with
+it, and links it to the alert (`stripId`). Kept 90 days unless saved.
 
 TTL on `hourly.expireAt` and `daily.expireAt` is declared in
 `firestore.indexes.json`. If the deploy rejects the `ttl` key, set it with
