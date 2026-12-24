@@ -121,9 +121,9 @@ class PushTokens with WidgetsBindingObserver {
   /// A pending delete first; then the token, only once nothing is pending.
   /// One try at a time.
   Future<void> _try(String uid, int session) async {
+    _needsRetry = true;
     if (_trying) return;
     _trying = true;
-    _needsRetry = true;
     try {
       if (!await _clearPendingDelete()) return;
       if (session != _session) return;

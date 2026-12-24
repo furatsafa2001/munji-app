@@ -33,12 +33,16 @@ class _FakeSource implements PushTokenSource {
   bool failGet = false;
   bool hangGet = false;
   bool failDelete = false;
+  // When set, getToken waits for it.
+  Completer<String?>? gate;
   final refresh = StreamController<String>.broadcast();
 
   @override
   Future<String?> getToken() async {
     events.add('getToken');
     if (hangGet) return Completer<String?>().future;
+    final g = gate;
+    if (g != null) return g.future;
     if (failGet) throw _offline('firebase_messaging');
     return token;
   }
@@ -399,5 +403,34 @@ void main() {
       expect(await pending(), isNull);
       expect(await tokens(_uid2), [_tokB]);
     });
+  });
+
+  // Expected: user one's getToken hangs; sign-out (stop) and user two signs
+  // in while it still hangs, so user two's try returns at once. The old try
+  // then ends and saves nothing (its session is over). Back in the app:
+  // user two's token is saved; user one's list is unchanged.
+  // Without the fix (_needsRetry set after the _trying check): the return
+  // to the app does nothing and user two's list stays empty.
+  test('F11 a try still running from the last user does not stop the retry',
+      () async {
+    final run = launch();
+    source.gate = Completer<String?>();
+    final first = run.start(_uid1);
+    await pumpEventQueue();
+    expect(events, ['getToken']);
+
+    run.stop();
+    await run.start(_uid2);
+
+    final gate = source.gate!;
+    source.gate = null;
+    gate.complete(_tokA);
+    await first;
+    expect(await tokens(_uid1), [_tokOther]);
+    expect(await tokens(_uid2), isEmpty);
+
+    await leaveAndComeBack();
+    expect(await tokens(_uid2), [_tokA]);
+    expect(await tokens(_uid1), [_tokOther]);
   });
 }
