@@ -12,7 +12,8 @@ class SosStrings {
   /// What to do while waiting for the ambulance.
   ///
   /// Sources, in plain words:
-  /// - Sit or lie down: British Heart Foundation, Heart attack (bhf.org.uk).
+  /// - Sit or lie down: British Heart Foundation, Heart attack (bhf.org.uk),
+  ///   for sitting; NHS Scotland Heart Manual, as below, for lying down.
   /// - Do not drive: Mayo Clinic, Heart attack symptoms: Know what's a medical
   ///   emergency (mayoclinic.org).
   /// - Unlock the door: NHS Scotland Heart Manual, If you think you may be
