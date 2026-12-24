@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../services/account_service.dart';
+import '../services/alert_outbox.dart';
 import '../services/background_monitor.dart';
 import '../services/device_service.dart';
 import '../services/med_reminders.dart';
@@ -155,6 +156,14 @@ class _AuthGateState extends State<AuthGate> {
             WidgetsBinding.instance
                 .addPostFrameCallback((_) => onLocaleChanged(wantArabic));
           }
+        }
+
+        // The AI's alerts are kept and sent for this patient. Before the AI
+        // starts, so that its first alert already has its patient.
+        if (isPatient) {
+          AlertOutbox.instance.start(uid);
+        } else {
+          AlertOutbox.instance.stop();
         }
 
         // Screen-off monitoring, once there is a patch to monitor.

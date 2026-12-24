@@ -8,6 +8,12 @@ import 'ai_timeline.dart';
 import 'decision_layer.dart' show Alert, RecordingRequest;
 import 'rate_rules.dart' show pyRound;
 
+/// The version of the AI in this app, sent with every alert as
+/// `modelVersion` (the alert contract): the munji_ai commit all the models
+/// come from. Change it when a model or the decision layer changes. The
+/// server takes only ^[A-Za-z0-9._-]{1,64}$.
+const String aiModelVersion = 'munji-ai-4da96f1';
+
 /// What an [AiSession] hands out (L2a), plain data only (alerts, recording
 /// requests, numbers, typed lists, strings and maps of them), so that it
 /// goes between isolates as it is.

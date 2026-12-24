@@ -15,6 +15,7 @@ import 'alert_demo.dart';
 import 'firebase_options.dart';
 import 'theme/munji_theme.dart';
 import 'services/account_service.dart';
+import 'services/alert_outbox.dart';
 import 'services/background_monitor.dart';
 import 'services/device_config.dart';
 import 'services/link_service.dart';
@@ -75,6 +76,10 @@ void main() async {
     MunjiDevice.use(RealMunjiDeviceService());
   }
 
+  // The one listener of the AI's outputs, once per run, before the AI can
+  // start (AuthGate starts it).
+  AlertOutbox.instance.listen();
+
   runApp(const MunjiApp());
 }
 
@@ -131,6 +136,7 @@ class _MunjiAppState extends State<MunjiApp> {
             MunjiDevice.stopAi();
             MedReminders.instance.stop();
             SosAlerts.instance.stop();
+            AlertOutbox.instance.stop();
             return SignInScreen(
               isArabic: _isArabic,
               onLocaleChanged: _onLocaleChanged,
