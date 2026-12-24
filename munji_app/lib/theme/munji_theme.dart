@@ -121,7 +121,7 @@ class MunjiText {
   static const alertSmall = TextStyle(
       fontSize: 14, fontWeight: FontWeight.w500, color: MunjiColors.alertText2);
   static const alertCount = TextStyle(
-      fontSize: 44, fontWeight: FontWeight.w500, height: 1, color: MunjiColors.attention);
+      fontSize: 32, fontWeight: FontWeight.w500, height: 1, color: MunjiColors.attention);
 
   /// No colour: the button gives it.
   static const button = TextStyle(fontSize: 18, fontWeight: FontWeight.w500);

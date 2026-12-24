@@ -284,14 +284,18 @@ class AlertLine extends StatelessWidget {
     required this.icon,
     required this.text,
     this.last = false,
+    this.dense = false,
   });
   final Widget icon;
   final String text;
   final bool last;
 
+  /// Closer lines, for a list that has to be seen whole.
+  final bool dense;
+
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(vertical: MunjiSpace.md),
+    padding: EdgeInsets.symmetric(vertical: dense ? 6 : MunjiSpace.md),
     decoration: last
         ? null
         : const BoxDecoration(

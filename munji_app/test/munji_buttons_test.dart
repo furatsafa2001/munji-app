@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -16,13 +18,27 @@ import 'package:munji_app/widgets/munji_buttons.dart';
 void main() {
   const t = SosStrings(true);
 
+  // The real font: the one of the tests is far wider.
+  setUpAll(() async {
+    final font = FontLoader('Tajawal');
+    for (final f in ['Regular', 'Medium', 'Bold', 'ExtraBold']) {
+      font.addFont(
+        File('assets/fonts/Tajawal-$f.ttf')
+            .readAsBytes()
+            .then(ByteData.sublistView),
+      );
+    }
+    await font.load();
+  });
+
   Future<void> show(
     WidgetTester w,
     Widget home, {
     bool ar = true,
     bool still = false,
+    Size size = const Size(360, 740),
   }) {
-    w.view.physicalSize = const Size(360, 740);
+    w.view.physicalSize = size;
     w.view.devicePixelRatio = 1;
     addTearDown(w.view.reset);
     final locale = Locale(ar ? 'ar' : 'en');
@@ -228,6 +244,7 @@ void main() {
   Future<PatientAlertSession> question(
     WidgetTester w, {
     bool still = false,
+    Size size = const Size(360, 740),
   }) async {
     final s = PatientAlertSession(
       PatientAlert(
@@ -238,7 +255,12 @@ void main() {
         detectedAt: DateTime.now(),
       ),
     );
-    await show(w, PatientAlertScreen(isArabic: true, session: s), still: still);
+    await show(
+      w,
+      PatientAlertScreen(isArabic: true, session: s),
+      still: still,
+      size: size,
+    );
     return s;
   }
 
@@ -261,11 +283,25 @@ void main() {
     await w.pump(const Duration(seconds: 1));
     expect(halo(w), inExclusiveRange(1.05, 1.25));
     await w.pump(const Duration(milliseconds: 990));
-    expect(halo(w), greaterThan(1.25));
+    expect(halo(w), greaterThan(1.24));
     await w.pump(const Duration(milliseconds: 2000));
     expect(halo(w), lessThan(1.01));
     s.close();
   });
+
+  for (final size in const [Size(360, 740), Size(390, 844)]) {
+    testWidgets('every symptom shows without scrolling on $size', (w) async {
+      w.view.padding = const FakeViewPadding(top: 24, bottom: 48);
+      w.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
+      final s = await question(w, size: size);
+      final last = find.text(const AlertStrings(true).symptoms.last.$2);
+      final bottom = w.getRect(last).bottom;
+      final zone = w.getRect(find.byType(MunjiActionZone)).top;
+      debugPrint('$size: the list ends at $bottom, the buttons at $zone');
+      expect(bottom, lessThanOrEqualTo(zone));
+      s.close();
+    });
+  }
 
   testWidgets('reduced motion: the halo is still', (w) async {
     final s = await question(w, still: true);

@@ -322,26 +322,29 @@ class _PatientAlertScreenState extends State<PatientAlertScreen> {
     return Scaffold(
       backgroundColor: MunjiColors.alertBg,
       body: SafeArea(
+        // Small and close, so that every symptom shows without scrolling on
+        // a phone of 360 x 740.
         child: ListView(
-          padding: const EdgeInsets.all(MunjiSpace.lg),
+          padding: const EdgeInsets.symmetric(
+              horizontal: MunjiSpace.lg, vertical: MunjiSpace.sm),
           children: [
             _Countdown(seconds: _session.left, unit: t.second),
             Text(t.secondsLeft(_session.left),
                 textAlign: TextAlign.center, style: MunjiText.alertSmall),
-            const SizedBox(height: MunjiSpace.lg),
+            const SizedBox(height: MunjiSpace.sm),
             Text(t.attention,
                 textAlign: TextAlign.center, style: MunjiText.alertTitle),
-            const SizedBox(height: MunjiSpace.xs),
             Text(t.sitDown,
                 textAlign: TextAlign.center,
                 style: MunjiText.alertBody
                     .copyWith(color: MunjiColors.alertText2)),
-            const SizedBox(height: MunjiSpace.xl),
+            const SizedBox(height: MunjiSpace.md),
             Text(t.feelAny, style: MunjiText.alertTitle),
             for (final (i, (icon, text)) in symptoms.indexed)
               AlertLine(
                   icon: Icon(icon, size: 24, color: MunjiColors.attentionIcon),
                   text: text,
+                  dense: true,
                   last: i == symptoms.length - 1),
           ],
         ),
@@ -417,7 +420,7 @@ class _Countdown extends StatefulWidget {
 
 class _CountdownState extends State<_Countdown>
     with SingleTickerProviderStateMixin {
-  static const _size = 108.0, _halo = 14.0;
+  static const _size = 72.0, _halo = 9.0;
 
   // Two seconds each way.
   late final _breath =
@@ -445,7 +448,7 @@ class _CountdownState extends State<_Countdown>
   @override
   Widget build(BuildContext context) => ExcludeSemantics(
         child: SizedBox(
-          height: _size + 2 * _halo + MunjiSpace.lg,
+          height: _size + 2 * _halo,
           child: Stack(
             alignment: Alignment.center,
             children: [
@@ -463,7 +466,7 @@ class _CountdownState extends State<_Countdown>
               Container(
                 width: _size,
                 height: _size,
-                padding: const EdgeInsets.all(MunjiSpace.lg),
+                padding: const EdgeInsets.all(MunjiSpace.sm),
                 decoration: const BoxDecoration(
                     shape: BoxShape.circle, color: MunjiColors.attentionBg),
                 child: FittedBox(
