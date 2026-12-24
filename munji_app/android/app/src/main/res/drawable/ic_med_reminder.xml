@@ -1,0 +1,20 @@
+<!-- Status bar icon of the medicine reminders: a capsule. Android draws only
+     its shape, in white. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:pivotX="12"
+        android:pivotY="12"
+        android:rotation="45">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M7,11 L7,7 A5,5 0 0 1 17,7 L17,11 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M7,12.5 L17,12.5 L17,17 A5,5 0 0 1 7,17 Z M9,14.5 L9,17 A3,3 0 0 0 15,17 L15,14.5 Z" />
+    </group>
+</vector>

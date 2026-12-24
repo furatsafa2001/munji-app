@@ -7,9 +7,13 @@ import 'package:flutter/material.dart';
 import '../services/account_service.dart';
 import '../services/background_monitor.dart';
 import '../services/device_service.dart';
+import '../services/med_reminders.dart';
+import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/dnd_card.dart';
 import 'caregiver_screens.dart';
 import 'device_screen.dart';
+import 'patient_alert_screen.dart';
 import 'patient_shell.dart';
 
 /// Decides where a verified user lands.
@@ -169,6 +173,21 @@ class _AuthGateState extends State<AuthGate> {
           MunjiDevice.hourly.start();
         }
 
+        // Medicine reminders ring on the patient's phone only, with or
+        // without a patch. Also a no-op once running.
+        if (isPatient) {
+          MedReminders.instance.start(uid, isArabic: isArabic);
+        } else {
+          MedReminders.instance.stop();
+        }
+
+        // An SOS that did not reach the server goes on being sent.
+        if (isPatient) {
+          SosAlerts.instance.start(uid);
+        } else {
+          SosAlerts.instance.stop();
+        }
+
         if (isPatient && !paired) {
           return DeviceScreen(
             isArabic: isArabic,
@@ -184,16 +203,28 @@ class _AuthGateState extends State<AuthGate> {
         }
 
         if (isPatient) {
-          return PatientShell(
+          return DndFirstTime(
+            uid: uid,
             isArabic: isArabic,
-            onLocaleChanged: onLocaleChanged,
-            fullName: (data['fullName'] ?? '') as String,
+            child: PatientAlertHost(
+              patientId: uid,
+              isArabic: isArabic,
+              child: PatientShell(
+                isArabic: isArabic,
+                onLocaleChanged: onLocaleChanged,
+                fullName: (data['fullName'] ?? '') as String,
+              ),
+            ),
           );
         }
 
-        return CaregiverShell(
+        return DndFirstTime(
+          uid: uid,
           isArabic: isArabic,
-          onLocaleChanged: onLocaleChanged,
+          child: CaregiverShell(
+            isArabic: isArabic,
+            onLocaleChanged: onLocaleChanged,
+          ),
         );
       },
     );

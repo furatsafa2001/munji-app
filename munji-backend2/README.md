@@ -63,6 +63,7 @@ and account deletion work from one path (full field list in
 | `linkCodes` | 6-digit pairing code, server-only |
 | `linkAttempts` | redemption rate limit, server-only |
 | `careLinks` | patient ↔ caregiver relationship |
+| `medAlarms/{patientUid}_{medKey}` | medicine reminders, set by the patient or a linked caregiver |
 | `auditLog` | append-only trail |
 
 Schema known, not built yet:
@@ -70,7 +71,6 @@ Schema known, not built yet:
 | Path | Blocked on |
 |---|---|
 | `users/{uid}/events` | on-phone inference and the alert layer (month 3) |
-| `medAlarms` | out of current scope; rules kept |
 
 **Their deny-rules ship now anyway.** A collection with no rule is writable
 by anyone the moment it's created. Deny first, open later — it costs nothing
@@ -191,7 +191,10 @@ lowercased, spaces stripped, Arabic letter variants folded. So "Aspirin 100
 mg" added by the patient and "aspirin 100mg" added by the caregiver resolve
 to the same ID, and the second write is rejected instead of producing two
 reminders for one dose. This is enforced by the database, not by a warning
-message, so there is no timing window where both writes succeed.
+message, so there is no timing window where both writes succeed. The app adds
+in a transaction (read, then create), so the person who added a medicine
+cannot overwrite their own reminder either. Reading an id with no document is
+therefore allowed, to the patient and their linked caregivers only.
 
 **Revocation.** Removing the caregiver's uid from `caregiverIds` is what
 ends access — every rule reads that list, so the effect is immediate across

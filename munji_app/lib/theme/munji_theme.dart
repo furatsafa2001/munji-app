@@ -44,6 +44,26 @@ class MunjiColors {
   static const line = Color(0xFFDCE4EC);
   static const bg = Color(0xFFF5F7FA);
   static const surface = Colors.white;
+
+  // The alert and SOS screens: warm and quiet, so the one button that matters
+  // stands out.
+  static const alertBg = Color(0xFFF6F4F0);
+  static const alertText = Color(0xFF1F2A37);
+  static const alertText2 = Color(0xFF5B6573);
+  static const alertLine = Color(0xFFE6E1D8);
+  static const calm = Color(0xFF22575A);
+  static const calmBg = Color(0xFFE3EFEE);
+  static const calmBorder = Color(0xFF9DB9B8);
+
+  /// For the button that matters most, and nothing else on these screens.
+  static const alertDanger = Color(0xFFB3473A);
+
+  /// The circle of the icon on that button. The icon is 4.4:1 on it: enough
+  /// for an icon, not for text.
+  static const alertDangerBg = Color(0xFFF4E3E0);
+  static const attention = Color(0xFF8A5A12);
+  static const attentionBg = Color(0xFFFBF1DE);
+  static const attentionIcon = Color(0xFF8A6A3B);
 }
 
 class MunjiRadius {
@@ -92,10 +112,33 @@ class MunjiText {
       fontSize: 11.5, fontWeight: FontWeight.w600, color: MunjiColors.muted, height: 1.55);
   static const caption = TextStyle(
       fontSize: 10.5, fontWeight: FontWeight.w800, color: MunjiColors.muted, letterSpacing: 0.6);
+
+  // the alert and SOS screens
+  static const alertTitle = TextStyle(
+      fontSize: 19, fontWeight: FontWeight.w500, color: MunjiColors.alertText);
+  static const alertBody = TextStyle(
+      fontSize: 16, fontWeight: FontWeight.w500, color: MunjiColors.alertText);
+  static const alertSmall = TextStyle(
+      fontSize: 14, fontWeight: FontWeight.w500, color: MunjiColors.alertText2);
+  static const alertCount = TextStyle(
+      fontSize: 32, fontWeight: FontWeight.w500, height: 1, color: MunjiColors.attention);
+
+  /// No colour: the button gives it.
+  static const button = TextStyle(fontSize: 18, fontWeight: FontWeight.w500);
 }
 
 ThemeData munjiTheme(Locale locale) {
   final isArabic = locale.languageCode == 'ar';
+
+  // The style of a button's text does not take the theme's font by itself.
+  // The rest is Material's own.
+  const buttonText = TextStyle(
+      fontFamily: 'Tajawal',
+      fontSize: 14,
+      fontWeight: FontWeight.w500,
+      letterSpacing: 0.1,
+      height: 1.43);
+  const buttonStyle = ButtonStyle(textStyle: WidgetStatePropertyAll(buttonText));
 
   return ThemeData(
     useMaterial3: true,
@@ -146,8 +189,12 @@ ThemeData munjiTheme(Locale locale) {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(MunjiRadius.r2),
         ),
-        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+        textStyle: const TextStyle(
+            fontFamily: 'Tajawal', fontSize: 15, fontWeight: FontWeight.w800),
       ),
     ),
+    filledButtonTheme: const FilledButtonThemeData(style: buttonStyle),
+    outlinedButtonTheme: const OutlinedButtonThemeData(style: buttonStyle),
+    textButtonTheme: const TextButtonThemeData(style: buttonStyle),
   );
 }

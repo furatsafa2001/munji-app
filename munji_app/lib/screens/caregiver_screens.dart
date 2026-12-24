@@ -5,13 +5,17 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/alert_strings.dart';
 import '../services/account_service.dart';
+import '../services/alert_service.dart';
 import '../services/history_data.dart';
 import '../services/link_service.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/munji_widgets.dart';
 import '../widgets/vitals.dart';
+import 'caregiver_alerts_screen.dart';
 import 'history_screen.dart';
+import 'meds_screen.dart';
 import 'profile_screen.dart';
 import 'reports_screen.dart';
 
@@ -189,6 +193,10 @@ class CaregiverShell extends StatefulWidget {
 class _CaregiverShellState extends State<CaregiverShell> {
   int _index = 0;
 
+  final _uid = FirebaseAuth.instance.currentUser!.uid;
+  final _links = LinkService();
+  final _events = FirestoreAlertEvents();
+
   @override
   Widget build(BuildContext context) {
     final ar = widget.isArabic;
@@ -198,6 +206,11 @@ class _CaregiverShellState extends State<CaregiverShell> {
         index: _index,
         children: [
           CaregiverHomeScreen(isArabic: ar),
+          CaregiverAlertsScreen(
+              isArabic: ar,
+              uid: _uid,
+              links: () => _links.forCaregiver(_uid),
+              events: _events),
           ProfileScreen(isArabic: ar, onLocaleChanged: widget.onLocaleChanged),
         ],
       ),
@@ -206,6 +219,8 @@ class _CaregiverShellState extends State<CaregiverShell> {
         onTap: (i) => setState(() => _index = i),
         items: [
           MunjiNavItem(Icons.people_alt_rounded, ar ? 'المرضى' : 'Patients'),
+          MunjiNavItem(
+              Icons.notifications_none_rounded, AlertStrings(ar).title),
           MunjiNavItem(Icons.person_outline_rounded, ar ? 'حسابي' : 'Profile'),
         ],
       ),
@@ -753,8 +768,8 @@ class _EnterCodeScreenState extends State<EnterCodeScreen> {
 // ── one patient ────────────────────────────────────────────────────────────
 
 /// What the caregiver sees for one patient: monitoring status, the numbers
-/// (heart rate, HRV, signal, battery), then the patient's ECG recordings and
-/// reports. No capture here: recording is something the patient does.
+/// (heart rate, HRV, signal, battery), then the patient's ECG recordings,
+/// reports and medicines. No capture here: recording is something the patient does.
 class CaregiverPatientScreen extends StatefulWidget {
   const CaregiverPatientScreen({
     super.key,
@@ -796,6 +811,16 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
   void _openReports() {
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => ReportsScreen(
+        isArabic: ar,
+        fullName: _name,
+        patientId: widget.link.patientId,
+      ),
+    ));
+  }
+
+  void _openMeds() {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => MedsScreen(
         isArabic: ar,
         fullName: _name,
         patientId: widget.link.patientId,
@@ -934,6 +959,15 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
                               ? 'النبض و HRV على أيام وأسابيع'
                               : 'Heart rate and HRV over days and weeks',
                           onTap: _openReports,
+                        ),
+                        const SizedBox(height: MunjiSpace.md),
+                        ActionCard(
+                          icon: Icons.medication_outlined,
+                          title: ar ? 'الأدوية' : 'Medicines',
+                          subtitle: ar
+                              ? 'التذكير يصل إلى جوال المريض'
+                              : 'Reminders ring on the patient\'s phone',
+                          onTap: _openMeds,
                         ),
                         const SizedBox(height: MunjiSpace.lg),
                         TextButton.icon(
