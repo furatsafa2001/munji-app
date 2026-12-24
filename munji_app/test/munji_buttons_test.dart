@@ -29,6 +29,17 @@ void main() {
       );
     }
     await font.load();
+    // English asks for Inter, which the app does not carry, so an Android
+    // phone shows its own Roboto.
+    final roboto = FontLoader('Inter');
+    final dir =
+        '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts';
+    for (final f in ['Regular', 'Medium', 'Bold']) {
+      roboto.addFont(
+        File('$dir/Roboto-$f.ttf').readAsBytes().then(ByteData.sublistView),
+      );
+    }
+    await roboto.load();
   });
 
   Future<void> show(
@@ -243,6 +254,7 @@ void main() {
 
   Future<PatientAlertSession> question(
     WidgetTester w, {
+    bool ar = true,
     bool still = false,
     Size size = const Size(360, 740),
   }) async {
@@ -257,7 +269,8 @@ void main() {
     );
     await show(
       w,
-      PatientAlertScreen(isArabic: true, session: s),
+      PatientAlertScreen(isArabic: ar, session: s),
+      ar: ar,
       still: still,
       size: size,
     );
@@ -289,15 +302,24 @@ void main() {
     s.close();
   });
 
-  for (final size in const [Size(360, 740), Size(390, 844)]) {
-    testWidgets('every symptom shows without scrolling on $size', (w) async {
+  for (final (size, ar) in const [
+    (Size(360, 740), true),
+    (Size(360, 740), false),
+    (Size(390, 844), true),
+    (Size(390, 844), false),
+  ]) {
+    final name = '$size ${ar ? 'ar' : 'en'}';
+    testWidgets('every symptom shows without scrolling on $name', (w) async {
       w.view.padding = const FakeViewPadding(top: 24, bottom: 48);
       w.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
-      final s = await question(w, size: size);
-      final last = find.text(const AlertStrings(true).symptoms.last.$2);
+      final s = await question(w, ar: ar, size: size);
+      final last = find.text(
+        AlertStrings(ar).symptoms.last.$2,
+        skipOffstage: false,
+      );
       final bottom = w.getRect(last).bottom;
       final zone = w.getRect(find.byType(MunjiActionZone)).top;
-      debugPrint('$size: the list ends at $bottom, the buttons at $zone');
+      debugPrint('$name: the list ends at $bottom, the buttons at $zone');
       expect(bottom, lessThanOrEqualTo(zone));
       s.close();
     });

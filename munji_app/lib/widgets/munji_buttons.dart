@@ -295,7 +295,7 @@ class AlertLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: EdgeInsets.symmetric(vertical: dense ? 6 : MunjiSpace.md),
+    padding: EdgeInsets.symmetric(vertical: dense ? 5 : MunjiSpace.md),
     decoration: last
         ? null
         : const BoxDecoration(

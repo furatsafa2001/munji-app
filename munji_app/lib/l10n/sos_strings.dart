@@ -11,10 +11,17 @@ class SosStrings {
 
   /// What to do while waiting for the ambulance.
   ///
-  /// Source of "do not drive yourself": Mayo Clinic, Heart attack symptoms:
-  /// Know what's a medical emergency (mayoclinic.org).
+  /// Sources, in plain words:
+  /// - Sit or lie down: British Heart Foundation, Heart attack (bhf.org.uk).
+  /// - Do not drive: Mayo Clinic, Heart attack symptoms: Know what's a medical
+  ///   emergency (mayoclinic.org).
+  /// - Unlock the door: NHS Scotland Heart Manual, If you think you may be
+  ///   having another heart attack (heartmanual.scot.nhs.uk).
+  /// - Keep the phone: the team's own decision, so that the ambulance or a
+  ///   caregiver can call.
   ///
-  /// It must never mention medicines.
+  /// It must never mention medicines, not even the aspirin these sources
+  /// mention: we have no doctor to check who must not take it.
   List<(IconData, String)> get guidance => [
         (Icons.chair_outlined, _('اجلس أو استلق', 'Sit or lie down')),
         (

@@ -338,7 +338,7 @@ class _PatientAlertScreenState extends State<PatientAlertScreen> {
                 textAlign: TextAlign.center,
                 style: MunjiText.alertBody
                     .copyWith(color: MunjiColors.alertText2)),
-            const SizedBox(height: MunjiSpace.md),
+            const SizedBox(height: MunjiSpace.sm),
             Text(t.feelAny, style: MunjiText.alertTitle),
             for (final (i, (icon, text)) in symptoms.indexed)
               AlertLine(

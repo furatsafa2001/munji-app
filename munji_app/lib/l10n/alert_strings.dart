@@ -150,6 +150,8 @@ class AlertStrings {
   /// Sources, in plain words:
   /// - American Heart Association, Warning Signs of a Heart Attack
   ///   (heart.org).
+  /// - Dizziness, about to faint: Mayo Clinic, Heart attack symptoms
+  ///   (mayoclinic.org), "feel like you might pass out".
   /// - The last one: AHA/ASA, F.A.S.T. warning signs of a stroke
   ///   (stroke.org).
   List<(IconData, String)> get symptoms => [
@@ -170,7 +172,7 @@ class AlertStrings {
         ),
         (
           Icons.favorite_border_rounded,
-          _('خفقان قوي', 'Strong pounding heartbeat')
+          _('نبض سريع أو غير منتظم', 'Rapid or irregular heartbeat')
         ),
         (Icons.sick_outlined, _('تعرق بارد أو غثيان', 'Cold sweat or nausea')),
         (
