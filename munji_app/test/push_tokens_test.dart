@@ -1,0 +1,333 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:munji_app/services/account_service.dart';
+import 'package:munji_app/services/push_tokens.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+// Made-up values, distinctive so a leak into the logs is easy to find.
+const _tokA = 'tokA-this-phone-7f3c9e';
+const _tokB = 'tokB-after-delete-2d81aa';
+const _tokOther = 'tokO-other-phone-55b0e1';
+const _uid1 = 'user-one-uid';
+const _uid2 = 'user-two-uid';
+const _email = 'someone@example.test';
+
+FirebaseException _offline(String plugin) =>
+    FirebaseException(plugin: plugin, code: 'unavailable');
+
+/// This phone's FirebaseMessaging. A delete makes the next token a new one.
+class _FakeSource implements PushTokenSource {
+  _FakeSource(this.events);
+  final List<String> events;
+  String token = _tokA;
+  bool failGet = false;
+  bool hangGet = false;
+  bool failDelete = false;
+  final refresh = StreamController<String>.broadcast();
+
+  @override
+  Future<String?> getToken() async {
+    events.add('getToken');
+    if (hangGet) return Completer<String?>().future;
+    if (failGet) throw _offline('firebase_messaging');
+    return token;
+  }
+
+  @override
+  Stream<String> get onTokenRefresh => refresh.stream;
+
+  @override
+  Future<void> deleteToken() async {
+    events.add('deleteToken');
+    if (failDelete) throw _offline('firebase_messaging');
+    token = _tokB;
+  }
+}
+
+class _FakeCred extends Fake implements UserCredential {}
+
+class _FakeUser extends Fake implements User {
+  _FakeUser(this.uid);
+  @override
+  final String uid;
+  @override
+  String? get email => _email;
+  @override
+  Future<UserCredential> reauthenticateWithCredential(
+          AuthCredential credential) async =>
+      _FakeCred();
+  @override
+  Future<String?> getIdToken([bool forceRefresh = false]) async => 'id-token';
+}
+
+/// Records sign-out, and what the profile held at that moment.
+class _FakeAuth extends Fake implements FirebaseAuth {
+  _FakeAuth(this.events, this.onSignOut, {String uid = _uid1})
+      : currentUser = _FakeUser(uid);
+  final List<String> events;
+  final Future<void> Function() onSignOut;
+  @override
+  User? currentUser;
+  @override
+  Future<void> signOut() async {
+    await onSignOut();
+    events.add('signOut');
+    currentUser = null;
+  }
+}
+
+void main() {
+  late FakeFirebaseFirestore db;
+  late List<String> events;
+  late List<String> logs;
+  late _FakeSource source;
+
+  setUp(() async {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    db = FakeFirebaseFirestore();
+    events = [];
+    logs = [];
+    source = _FakeSource(events);
+    await db.collection('users').doc(_uid1).set({
+      'fcmTokens': [_tokOther]
+    });
+    await db.collection('users').doc(_uid2).set({'fcmTokens': <String>[]});
+  });
+
+  // One PushTokens is one run of the app on this phone.
+  PushTokens launch({Duration timeout = const Duration(seconds: 10)}) =>
+      PushTokens(source: source, db: db, log: logs.add, timeout: timeout);
+
+  Future<List<String>> tokens(String uid) async =>
+      List<String>.from((await db.collection('users').doc(uid).get())
+          .data()!['fcmTokens'] as List);
+
+  Future<bool?> pending() =>
+      SharedPreferencesAsync().getBool(PushTokens.pendingDeleteKey);
+
+  // Expected: the list holds the other phone's token and this phone's.
+  test('F1 sign-in keeps the other phone and adds this one', () async {
+    await launch().start(_uid1);
+    expect(await tokens(_uid1), [_tokOther, _tokA]);
+  });
+
+  // Expected: this phone's token appears once, after a second start in the
+  // same run and after the next launch.
+  test('F2 the same token twice is kept once', () async {
+    final run = launch();
+    await run.start(_uid1);
+    await run.start(_uid1);
+    await launch().start(_uid1);
+    expect(await tokens(_uid1), [_tokOther, _tokA]);
+  });
+
+  // Expected: a refreshed token is added next to the others.
+  test('F3 onTokenRefresh adds the new token', () async {
+    await launch().start(_uid1);
+    source.refresh.add('tokR-refreshed-91c4');
+    await pumpEventQueue();
+    expect(await tokens(_uid1), [_tokOther, _tokA, 'tokR-refreshed-91c4']);
+  });
+
+  // Expected: at the moment of signOut the list holds only the other
+  // phone's token, deleteToken was called, and signOut is the last step.
+  test('F4 sign-out removes this phone, deletes the token, then signs out',
+      () async {
+    final run = launch();
+    await run.start(_uid1);
+    List<String>? atSignOut;
+    await run.signOut(
+      uid: _uid1,
+      authSignOut: () async {
+        atSignOut = await tokens(_uid1);
+        events.add('signOut');
+      },
+    );
+    expect(atSignOut, [_tokOther]);
+    expect(events.where((e) => e == 'deleteToken'), hasLength(1));
+    expect(events.last, 'signOut');
+    expect(events.indexOf('deleteToken'), lessThan(events.indexOf('signOut')));
+    expect(await pending(), isNull);
+    // a refresh after sign-out adds nothing
+    source.refresh.add('tokR-late-0a1b');
+    await pumpEventQueue();
+    expect(await tokens(_uid1), [_tokOther]);
+  });
+
+  // Expected: start() completes without throwing in all three cases, and
+  // the profile is unchanged.
+  test('F5 a failed save never stops sign-in', () async {
+    source.failGet = true;
+    await launch().start(_uid1);
+    expect(await tokens(_uid1), [_tokOther]);
+
+    source.failGet = false;
+    await launch().start('no-such-user'); // update on a missing document
+
+    source.hangGet = true;
+    await launch(timeout: const Duration(milliseconds: 50)).start(_uid1);
+    expect(await tokens(_uid1), [_tokOther]);
+    expect(logs, contains('[push] get failed: timeout'));
+  });
+
+  // Expected: every path writes a log line, and none holds a token, a uid
+  // or an email.
+  test('F6 no token in the logs', () async {
+    final run = launch();
+    await run.start(_uid1); // saved
+    source.refresh.add('tokR-refreshed-91c4');
+    await pumpEventQueue();
+    await run.signOut(uid: _uid1, authSignOut: () async {}); // removed, deleted
+    source.failGet = true;
+    await launch().start(_uid1); // get failed
+    source.failGet = false;
+    await launch().start('no-such-user'); // save failed
+    source.failDelete = true;
+    await launch().signOut(uid: _uid1, authSignOut: () async {}); // delete failed
+    await launch().start(_uid2); // pending delete failed again
+
+    expect(logs, isNotEmpty);
+    expect(logs, contains('[push] token saved'));
+    for (final line in logs) {
+      for (final secret in [
+        _tokA,
+        _tokB,
+        _tokOther,
+        'tokR-refreshed-91c4',
+        _uid1,
+        _uid2,
+        _email,
+      ]) {
+        expect(line.contains(secret), isFalse, reason: line);
+      }
+    }
+  });
+
+  group('F7 deleting the account', () {
+    // Expected: callDelete, then deleteToken, then signOut; no getToken
+    // and no arrayRemove after callDelete (the list still holds this
+    // phone's token, since the fake server leaves the document).
+    test('success: deleteToken after accountDelete, before signOut',
+        () async {
+      final push = launch();
+      await push.start(_uid1);
+      final auth = _FakeAuth(events, () async {});
+      final account = AccountService(
+        auth: auth,
+        db: db,
+        push: push,
+        accountDelete: () async => events.add('accountDelete'),
+      );
+      events.clear();
+      await account.deleteAccount('password-1');
+      expect(events, ['accountDelete', 'deleteToken', 'signOut']);
+      expect(await tokens(_uid1), [_tokOther, _tokA]);
+    });
+
+    // Expected: an AccountException 'delete-failed:unavailable', and no
+    // token call and no signOut at all.
+    test('failure: no token call', () async {
+      final push = launch();
+      await push.start(_uid1);
+      final auth = _FakeAuth(events, () async {});
+      final account = AccountService(
+        auth: auth,
+        db: db,
+        push: push,
+        accountDelete: () async {
+          events.add('accountDelete');
+          throw FirebaseFunctionsException(
+              message: 'offline', code: 'unavailable');
+        },
+      );
+      events.clear();
+      await expectLater(
+        account.deleteAccount('password-1'),
+        throwsA(isA<AccountException>()
+            .having((e) => e.code, 'code', 'delete-failed:unavailable')),
+      );
+      expect(events, ['accountDelete']);
+      expect(await tokens(_uid1), [_tokOther, _tokA]);
+      expect(await pending(), isNull);
+    });
+  });
+
+  group('F8 the sign-out in main.dart goes through the service', () {
+    // Expected: same as F4, through AccountService().signOut(), which is
+    // what the main.dart button now calls.
+    test('AccountService.signOut does what F4 does', () async {
+      final push = launch();
+      await push.start(_uid1);
+      List<String>? atSignOut;
+      final auth = _FakeAuth(events, () async {
+        atSignOut = await tokens(_uid1);
+      });
+      await AccountService(auth: auth, db: db, push: push).signOut();
+      expect(atSignOut, [_tokOther]);
+      expect(events.indexOf('deleteToken'), lessThan(events.indexOf('signOut')));
+      expect(events.last, 'signOut');
+      expect(auth.currentUser, isNull);
+    });
+
+    // Expected: no file in lib/ calls signOut() on FirebaseAuth directly;
+    // the only route is AccountService -> PushTokens.signOut.
+    test('no direct FirebaseAuth signOut call in lib/', () {
+      final direct = RegExp(r'(FirebaseAuth\.instance|_auth|auth)\.signOut\(\)');
+      final hits = <String>[];
+      for (final f in Directory('lib').listSync(recursive: true)) {
+        if (f is! File || !f.path.endsWith('.dart')) continue;
+        final lines = f.readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          if (direct.hasMatch(lines[i])) hits.add('${f.path}:${i + 1}');
+        }
+      }
+      expect(hits, isEmpty);
+      final main = File('lib/main.dart').readAsStringSync();
+      expect(main, contains('AccountService().signOut()'));
+    });
+  });
+
+  // Expected: sign-out offline still signs out and keeps the pending flag.
+  // The next launch, user two: deleteToken is tried first and fails, so no
+  // token is added (not even a refreshed one). The launch after that:
+  // deleteToken succeeds, the flag is gone, and the new token (not the old
+  // one) is added to user two.
+  test('F9 offline sign-out, then another user: no token until deleteToken '
+      'succeeds', () async {
+    final first = launch();
+    await first.start(_uid1);
+    source.failGet = true;
+    source.failDelete = true;
+    var signedOut = false;
+    await first.signOut(uid: _uid1, authSignOut: () async => signedOut = true);
+    expect(signedOut, isTrue);
+    expect(await pending(), isTrue);
+
+    source.failGet = false;
+    events.clear();
+    final second = launch();
+    await second.start(_uid2);
+    source.refresh.add('tokR-while-pending-33aa');
+    await pumpEventQueue();
+    expect(events, ['deleteToken']);
+    expect(await tokens(_uid2), isEmpty);
+    expect(await pending(), isTrue);
+
+    source.failDelete = false;
+    events.clear();
+    await launch().start(_uid2);
+    expect(events, ['deleteToken', 'getToken']);
+    expect(await pending(), isNull);
+    expect(await tokens(_uid2), [_tokB]);
+  });
+}

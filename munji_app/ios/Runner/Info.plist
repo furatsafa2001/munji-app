@@ -40,6 +40,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
+		<string>remote-notification</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>يستخدم منجي البلوتوث للاتصال بجهاز مراقبة القلب.</string>

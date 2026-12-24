@@ -9,6 +9,7 @@ import '../services/alert_outbox.dart';
 import '../services/background_monitor.dart';
 import '../services/device_service.dart';
 import '../services/med_reminders.dart';
+import '../services/push_tokens.dart';
 import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/dnd_card.dart';
@@ -157,6 +158,10 @@ class _AuthGateState extends State<AuthGate> {
                 .addPostFrameCallback((_) => onLocaleChanged(wantArabic));
           }
         }
+
+        // This phone's push token on the profile, for patient and caregiver
+        // alike. Once per user per run; a failure is tried on next launch.
+        PushTokens.instance.start(uid);
 
         // The AI's alerts are kept and sent for this patient. Before the AI
         // starts, so that its first alert already has its patient.
