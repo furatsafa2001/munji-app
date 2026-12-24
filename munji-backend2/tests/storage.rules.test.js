@@ -46,7 +46,13 @@ beforeEach(async () => {
 });
 
 const st = (uid) => env.authenticatedContext(uid).storage(BUCKET);
-const newPath = (patient = SAFA) => `patients/${patient}/recordings/rec_new_0001.ecg`;
+// clearStorage does not empty this bucket, so a file uploaded by one test is
+// still there in the next. Every upload therefore goes to a name no earlier
+// test used: a denial then comes from the rule under test, never from
+// `resource == null`.
+let uploadN = 0;
+const newPath = (patient = SAFA) =>
+  `patients/${patient}/recordings/rec_new_${String(++uploadN).padStart(4, '0')}.ecg`;
 
 test('patient uploads a recording to their own folder', async () => {
   await assertSucceeds(uploadBytes(ref(st(SAFA), newPath()), BYTES, META));
@@ -65,9 +71,64 @@ test('upload without kind metadata is rejected', async () => {
     { contentType: 'application/octet-stream' }));
 });
 
-test('event strips are not open yet', async () => {
-  await assertFails(uploadBytes(ref(st(SAFA), newPath()), BYTES,
+// ── alert strips (kind 'event') ──
+
+const EVENT_ID = '0123456789abcdef0123456789abcdef';
+const STRIP_PATH = `patients/${SAFA}/recordings/strip_test_0001.ecg`;
+const STRIP = new Uint8Array(45032);                 // 60 s, format version 2
+const stripMeta = (extra = {}) => ({
+  contentType: 'application/octet-stream',
+  customMetadata: { kind: 'event', eventId: EVENT_ID, ...extra }
+});
+
+test('patient uploads a 60 s strip that names its alert', async () => {
+  await assertSucceeds(uploadBytes(ref(st(SAFA), newPath()), STRIP, stripMeta()));
+});
+
+test('R5: a strip without eventId is rejected', async () => {
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), STRIP,
     { contentType: 'application/octet-stream', customMetadata: { kind: 'event' } }));
+});
+
+test.each([
+  ['too short', '0123456789abcdef'],
+  ['upper case', '0123456789ABCDEF0123456789ABCDEF'],
+  ['a UUID with dashes', '01234567-89ab-cdef-0123-456789abcdef'],
+  ['not hex', 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz']
+])('R5: a strip whose eventId is %s is rejected', async (_, eventId) => {
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), STRIP, stripMeta({ eventId })));
+});
+
+test('R5: a caregiver cannot upload a strip for the patient', async () => {
+  await assertFails(uploadBytes(ref(st(NORA), newPath()), STRIP, stripMeta()));
+});
+
+test('R5: a strip in another patient\'s folder is rejected', async () => {
+  await assertFails(uploadBytes(ref(st(SAFA), newPath('uid_patient_ahmed')), STRIP, stripMeta()));
+});
+
+test('R5: a strip over 45,032 bytes is rejected', async () => {
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), new Uint8Array(45033), stripMeta()));
+});
+
+test('a manual recording still has the 32 KB limit', async () => {
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), STRIP, META));
+});
+
+test('a strip cannot be overwritten', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await uploadBytes(ref(ctx.storage(BUCKET), STRIP_PATH), STRIP, stripMeta());
+  });
+  await assertFails(uploadBytes(ref(st(SAFA), STRIP_PATH), STRIP, stripMeta()));
+});
+
+test('R6: patient and linked caregiver download a strip, stranger cannot', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await uploadBytes(ref(ctx.storage(BUCKET), STRIP_PATH), STRIP, stripMeta());
+  });
+  await assertSucceeds(getBytes(ref(st(SAFA), STRIP_PATH)));
+  await assertSucceeds(getBytes(ref(st(NORA), STRIP_PATH)));
+  await assertFails(getBytes(ref(st(STRANGER), STRIP_PATH)));
 });
 
 test('oversized upload is rejected', async () => {

@@ -6,7 +6,8 @@
   "engines": { "node": "22" },
   "scripts": {
     "test": "jest --testPathIgnorePatterns emu",
-    "test:links": "jest test/links.emu.test.js --runInBand"
+    "test:links": "jest test/links.emu.test.js --runInBand",
+    "test:recordings": "jest test/recordings.emu.test.js --runInBand"
   },
   "dependencies": {
     "firebase-admin": "^12.7.0",
