@@ -171,8 +171,9 @@ before the alert to 30 s after it, with its gaps marked, never filled.
 | `createdAt` | timestamp | server | |
 
 Unsaved recordings, strips included, are deleted 90 days after `createdAt`
-by `purgeRecordingsDaily`. Deleting the file deletes the document. Strips
-count in `daily.recordingsCount` like manual recordings.
+by `purgeRecordingsDaily`. Deleting the file deletes the document.
+`daily.recordingsCount` counts manual recordings only (reports show it as
+the resting recordings); strips are not counted.
 
 ### `events/{eventId}`
 
@@ -204,7 +205,7 @@ Written by the app once per finished hour, create only. TTL on `expireAt`.
 ### `daily/{yyyyMMdd}`
 
 Server only. `onHourlyCreated` rebuilds the vitals from all of the day's
-hours; recording triggers keep `recordingsCount`. Fields: `dayKey`, `date`,
+hours; recording triggers keep `recordingsCount` (manual recordings only). Fields: `dayKey`, `date`,
 the hourly fields aggregated (HR weighted by `monitoredMin`),
 `hoursReported`, `recordingsCount`, `updatedAt`, `expireAt` (+2 years, TTL).
 

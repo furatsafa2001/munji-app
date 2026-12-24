@@ -186,31 +186,61 @@ test('a second strip for the same alert does not replace the first', async () =>
   expect((await recording('strip_0000000010')).exists).toBe(true);
 });
 
-test('a retried event makes one document and still links the alert', async () => {
-  // as if the first run created the document and stopped before linking
+test('the document is already there (ALREADY_EXISTS): the run still links the alert', async () => {
+  // the first run created the document; the alert came after it
   const name = await upload('strip_0000000011', strip(), STRIP_META);
+  const first = (await recording('strip_0000000011')).get('createdAt').toMillis();
   await alertDoc().set({ status: 'sent' });
+  expect((await alertDoc().get()).get('stripId')).toBeUndefined();
+
   await recordings.onRecordingUploaded.run({ data: { name, bucket: BUCKET, metadata: STRIP_META } });
 
   expect((await alertDoc().get()).get('stripId')).toBe('strip_0000000011');
+  expect((await recording('strip_0000000011')).get('createdAt').toMillis()).toBe(first);
   const all = await db.collection(`users/${P}/recordings`).get();
   expect(all.size).toBe(1);
 });
 
-test('a strip counts in the day\'s recordingsCount, as a manual recording does', async () => {
+test('the trigger is not retried by the platform', () => {
+  expect(recordings.onRecordingUploaded.__endpoint.eventTrigger.retry).toBe(false);
+});
+
+// ── recordingsCount: manual recordings only ──
+
+const counts = async () =>
+  (await db.collection(`users/${P}/daily`).get()).docs.map((d) => d.get('recordingsCount'));
+const manual = () => buildRecording({ samples: wave(7500), startedAtMs: Date.now() - 60_000 });
+
+test('recordingsCount counts manual recordings, not strips', async () => {
   await upload('strip_0000000012', strip(), STRIP_META);
-  const daily = await db.collection(`users/${P}/daily`).get();
-  expect(daily.docs.map((d) => d.get('recordingsCount'))).toEqual([1]);
+  expect(await counts()).toEqual([]);                // a strip alone makes no count
+
+  await upload('rec_00000000012', manual(), { kind: 'manual' });
+  await upload('strip_0000000013', strip(), STRIP_META);
+  expect(await counts()).toEqual([1]);
+});
+
+test('deleting a strip leaves the count, deleting a manual recording lowers it', async () => {
+  const rec = await upload('rec_00000000013', manual(), { kind: 'manual' });
+  const stripName = await upload('strip_0000000014', strip(), STRIP_META);
+  expect(await counts()).toEqual([1]);
+
+  await recordings.onRecordingDeleted.run({ data: { name: stripName, bucket: BUCKET } });
+  expect((await recording('strip_0000000014')).exists).toBe(false);
+  expect(await counts()).toEqual([1]);
+
+  await recordings.onRecordingDeleted.run({ data: { name: rec, bucket: BUCKET } });
+  expect(await counts()).toEqual([0]);
 });
 
 // ── retention ──
 
 test('an unsaved strip is purged after 90 days, file first', async () => {
-  const name = await upload('strip_0000000013', strip(), STRIP_META);
-  const created = (await recording('strip_0000000013')).get('createdAt').toMillis();
+  const name = await upload('strip_0000000015', strip(), STRIP_META);
+  const created = (await recording('strip_0000000015')).get('createdAt').toMillis();
 
   expect(await recordings.purgeExpiredRecordings({ nowMs: created + 89 * 86400_000, bucketName: BUCKET })).toBe(0);
   expect(await recordings.purgeExpiredRecordings({ nowMs: created + 91 * 86400_000, bucketName: BUCKET })).toBe(1);
-  expect((await recording('strip_0000000013')).exists).toBe(false);
+  expect((await recording('strip_0000000015')).exists).toBe(false);
   expect(await fileExists(name)).toBe(false);
 });

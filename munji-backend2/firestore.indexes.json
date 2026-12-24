@@ -10,6 +10,14 @@
     },
     {
       "collectionGroup": "recordings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "kind", "order": "ASCENDING" },
+        { "fieldPath": "startedAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "recordings",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
         { "fieldPath": "saved", "order": "ASCENDING" },

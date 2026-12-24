@@ -134,7 +134,7 @@ const onRecordingUploaded = onObjectFinalized({ bucket: ECG_BUCKET }, async (eve
   }
   if (!created) return;
 
-  await refreshRecordingsCount(patientId, dayKey(h.startedAtMs));
+  if (!strip) await refreshRecordingsCount(patientId, dayKey(h.startedAtMs));
   logger.info('recording accepted', { recordingId });
 });
 
@@ -150,7 +150,10 @@ const onRecordingDeleted = onObjectDeleted({ bucket: ECG_BUCKET }, async (event)
 
   const startedAt = snap.get('startedAt');
   await ref.delete();
-  if (startedAt) await refreshRecordingsCount(patientId, dayKey(startedAt.toMillis()));
+  // only manual recordings are counted (refreshRecordingsCount)
+  if (startedAt && snap.get('kind') === 'manual') {
+    await refreshRecordingsCount(patientId, dayKey(startedAt.toMillis()));
+  }
 });
 
 /**

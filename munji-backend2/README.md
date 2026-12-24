@@ -162,8 +162,9 @@ Step 4 is the first point where the mobile app stores something real.
 
 ## Indexes
 
-Two composite indexes, because two queries need them: caregiver links, and
-the collection-group query that finds expired unsaved recordings. Firestore errors on a missing composite
+Three composite indexes, because three queries need them: caregiver links,
+the day's count of manual recordings (`kind` + `startedAt`), and the
+collection-group query that finds expired unsaved recordings. Firestore errors on a missing composite
 index and prints the exact index to add, so there's no reason to guess ahead
 of a real query — speculative indexes just cost write throughput on every
 document you touch.

@@ -31,10 +31,15 @@ async function recomputeDailyVitals(patientId, key) {
   await dailyRef(patientId, key).set({ ...dailyBase(key), ...vitals }, { merge: true });
 }
 
-/** Counts the recordings that started on one day and stores the count. */
+/**
+ * Counts the manual recordings that started on one day and stores the
+ * count. Reports show it as the resting recordings, so alert strips
+ * (kind 'event') are left out.
+ */
 async function refreshRecordingsCount(patientId, key) {
   const start = dayStartMs(key);
   const agg = await db.collection(`users/${patientId}/recordings`)
+    .where('kind', '==', 'manual')
     .where('startedAt', '>=', Timestamp.fromMillis(start))
     .where('startedAt', '<', Timestamp.fromMillis(start + DAY_MS))
     .count()
