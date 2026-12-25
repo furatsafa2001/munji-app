@@ -15,7 +15,9 @@
  *   24      reserved      8 bytes   zero
  *   32      samples       int16 LE  raw device values, unprocessed
  *
- * Version 2: alert strips (kind 'event'). The decision layer asks for the
+ * Version 2: alert strips (kind 'event') and example strips (kind 'example',
+ * task R3: the ECG of one kind of ectopy the AI found in a wear, 10 s). The
+ * decision layer asks for the
  * ECG from 30 s before an alert to 30 s after it (AiStripOut), so a strip
  * is at most 60 s, shorter when the wear ended or began inside the window,
  * and may have gaps. A gap is marked, never filled.
@@ -52,9 +54,10 @@
  * server's clock):
  *   version 1  7 days (MANUAL_MAX_AGE_MS): the offline upload queue's
  *              limit, a number of ours, not a medical one.
- *   version 2  RETENTION_DAYS (90): an alert's ECG is clinical data, and a
+ *   version 2  RETENTION_DAYS (90), for an alert strip and an example
+ *              strip alike: an alert's ECG is clinical data, and a
  *              phone that was offline for a week must not lose it. 90 days
- *              is how long the server keeps a recording nobody saved
+ *              is how long the server keeps an alert strip nobody saved
  *              (purgeExpiredRecordings in recordings.js), so a strip is
  *              accepted as long as it could have been kept at all. The app
  *              gives up an hour earlier (strip_uploader.dart), the margin
@@ -64,10 +67,10 @@
 const HEADER_BYTES = 32;
 const MAGIC = 'MUNJ';
 const FORMAT_VERSION = 1;                     // manual recordings
-const STRIP_FORMAT_VERSION = 2;               // alert strips
+const STRIP_FORMAT_VERSION = 2;               // alert and example strips
 const SAMPLE_RATE_HZ = 250;
-// manual: the fixed length. event: the longest a strip may be.
-const DURATION_BY_KIND = Object.freeze({ manual: 30, event: 60 });
+// manual: the fixed length. event, example: the longest a strip may be.
+const DURATION_BY_KIND = Object.freeze({ manual: 30, event: 60, example: 60 });
 const MAX_STRIP_SAMPLES = DURATION_BY_KIND.event * SAMPLE_RATE_HZ;
 const MISSING_SAMPLE = -32768;
 const PRESENT_FLAGS = Object.freeze([-1, 0, 1]);
@@ -207,6 +210,7 @@ module.exports = {
   MAX_STRIP_SAMPLES,
   MISSING_SAMPLE,
   RETENTION_DAYS,
+  MAX_FUTURE_MS,
   expectedBytes,
   expectedStripBytes,
   parseHeader,

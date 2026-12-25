@@ -18,15 +18,22 @@ import 'device_service.dart' show MunjiDevice;
 import 'link_service.dart';
 import 'sos_service.dart'
     show PhoneSosAlerts, SosSendState, sosAlertLifetime;
+import 'report_uploader.dart' show ReportSink, ReportUploader;
 import 'strip_uploader.dart' show StripSink, StripUploader;
 
 // The outbox (task 10): the one listener of MunjiDevice.aiOutputs. Every
 // alert of the AI is saved on the phone first, shown to the patient, then
 // sent to the server with `alert_raise` until the server has it or its hour
 // is over, as an SOS is (sos_service.dart). ECG strips and reports are kept
-// in files; an alert's strip is uploaded by StripUploader
-// (strip_uploader.dart), told each time one is saved. Reports wait for a
-// later task.
+// in files; an alert's strip and an example strip are uploaded by
+// StripUploader (strip_uploader.dart), told each time one is saved. The
+// AI's report of a wear is one file per wear, replaced by each newer one,
+// and uploaded by ReportUploader (report_uploader.dart), told the same way
+// (task R3).
+//
+// A wear is one AI session: at each AiSessionStart the outbox makes its
+// sessionId, and every strip and report after it, up to the next
+// AiSessionStart, carries it in its file.
 //
 // Logs carry the alert's id, its kind and its state only: never a heart
 // rate, the evidence or a report.
@@ -230,20 +237,54 @@ class PrefsOutboxStore implements OutboxStore {
 /// Where ECG strips and reports wait for their upload.
 abstract class OutboxFiles {
   /// [eventId]: the alert the strip is the ECG of, if the outbox knows it.
+  /// [sessionId]: the wear the strip is of, if there is one.
   Future<void> saveStrip(String patientId, String id, AiStripOut strip,
-      DateTime wall, {String? eventId});
+      DateTime wall, {String? eventId, String? sessionId});
+
+  /// The wear's report: one file per [sessionId], replaced by each newer
+  /// report of that wear.
   Future<void> saveReport(
-      String patientId, String id, AiReportOut report, DateTime wall);
+      String patientId, String sessionId, AiReportOut report, DateTime wall);
 }
 
-/// One JSON file per strip or report, in `munji_outbox/<patientId>/` of the
-/// app's support folder. Each is written to `<name>.tmp` first and then
-/// renamed, so an app that dies while writing leaves no half file under the
-/// real name.
+/// One JSON file per strip, and one per wear's report, in
+/// `munji_outbox/<patientId>/` of the app's support folder. Each is written
+/// to `<name>.tmp` first and then renamed, so an app that dies while writing
+/// leaves no half file under the real name.
 class DirOutboxFiles implements OutboxFiles {
-  DirOutboxFiles({Future<Directory> Function()? root})
-      : _root = root ?? getApplicationSupportDirectory;
+  DirOutboxFiles({
+    Future<Directory> Function()? root,
+    this.modelVersion = aiModelVersion,
+  }) : _root = root ?? getApplicationSupportDirectory;
   final Future<Directory> Function() _root;
+
+  /// Kept in each report file: what `ai_report_save` receives.
+  final String modelVersion;
+
+  /// A report file's own fields, the uploader's (report_uploader.dart):
+  /// kept when a newer report of the same wear replaces the file.
+  static const uploaderFields = ['lastSentAtMs', 'sentKind', 'sentAtSec'];
+
+  /// One change at a time per file, for every DirOutboxFiles of the app:
+  /// the outbox replaces a report file while the uploader may be writing
+  /// what it sent into it, and neither may write over the other's newer
+  /// content.
+  static final _locks = <String, Future<void>>{};
+
+  static Future<T> locked<T>(String path, Future<T> Function() f) {
+    final before = _locks[path] ?? Future<void>.value();
+    final done = before.then((_) => f());
+    final tail = done.then<void>((_) {}, onError: (_) {});
+    _locks[path] = tail;
+    tail.whenComplete(() {
+      if (identical(_locks[path], tail)) _locks.remove(path);
+    }).ignore();
+    return done;
+  }
+
+  /// `report_<sessionId>.json` of [patientId].
+  Future<File> reportFileOf(String patientId, String sessionId) async =>
+      File('${(await dirOf(patientId)).path}/report_$sessionId.json');
 
   Future<Directory> dirOf(String patientId) async {
     final d = Directory('${(await _root()).path}/munji_outbox/$patientId');
@@ -260,7 +301,7 @@ class DirOutboxFiles implements OutboxFiles {
 
   @override
   Future<void> saveStrip(String patientId, String id, AiStripOut s,
-      DateTime wall, {String? eventId}) {
+      DateTime wall, {String? eventId, String? sessionId}) {
     final mv = ByteData(s.mv.length * 8);
     for (var i = 0; i < s.mv.length; i++) {
       mv.setFloat64(i * 8, s.mv[i], Endian.little);
@@ -269,6 +310,7 @@ class DirOutboxFiles implements OutboxFiles {
       'id': id,
       'patientId': patientId,
       'eventId': eventId,
+      'sessionId': sessionId,
       'wall': wall.millisecondsSinceEpoch,
       'request': {
         't': s.request.t,
@@ -287,18 +329,50 @@ class DirOutboxFiles implements OutboxFiles {
     });
   }
 
+  /// [wall]: AiReceived.wall of the report, AiService.wallOf(serviceT).
+  ///
+  /// `atSec` is the report's own time, AiReportOut.at: the timeline's now in
+  /// the session's seconds (AiSession._report). `startedAtMs` is the wall
+  /// of the session's first sample: wall - at. The report's serviceT is
+  /// AiTimeline.tOf(now), and tOf is a line of slope 1/250 s a sample
+  /// (ai_timeline.dart), so tOf(now) - now / 250 = tOf(0); wallOf adds the
+  /// service's start. at x 1000 = 4 x now ms exactly, so startedAtMs +
+  /// atSec x 1000 is the report's wall, to the millisecond. tOf is read from
+  /// the last packet: two reports of a wear may differ in startedAtMs by the
+  /// Bluetooth's jitter and the patch's clock, each exact with its own atSec.
   @override
-  Future<void> saveReport(
-          String patientId, String id, AiReportOut r, DateTime wall) =>
-      _write(patientId, 'report_$id.json', {
-        'id': id,
+  Future<void> saveReport(String patientId, String sessionId, AiReportOut r,
+      DateTime wall) async {
+    final f = await reportFileOf(patientId, sessionId);
+    await locked(f.path, () async {
+      final kept = <String, Object?>{};
+      try {
+        if (await f.exists()) {
+          final old = jsonDecode(await f.readAsString());
+          if (old is Map && old['sessionId'] == sessionId) {
+            for (final k in uploaderFields) {
+              if (old.containsKey(k)) kept[k] = old[k];
+            }
+          }
+        }
+      } catch (_) {
+        // unreadable: replaced, as if there were none
+      }
+      await _write(patientId, 'report_$sessionId.json', {
+        'sessionId': sessionId,
         'patientId': patientId,
         'kind': r.kind,
+        'atSec': r.at,
+        'startedAtMs': wall.millisecondsSinceEpoch - (r.at * 1000).round(),
         'wall': wall.millisecondsSinceEpoch,
         'serviceT': r.serviceT,
+        'modelVersion': modelVersion,
         'json': r.json,
         'uploaded': false,
+        ...kept,
       });
+    });
+  }
 }
 
 // ------------------------------------------------------------------ outbox
@@ -331,6 +405,7 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
     AlertCall? call,
     DateTime Function()? now,
     this._strips,
+    this._reports,
     this.modelVersion = aiModelVersion,
   })  : _outputs = outputs ?? (() => MunjiDevice.aiOutputs),
         _store = store ?? PrefsOutboxStore(),
@@ -355,6 +430,7 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
   final AlertCall _call;
   final DateTime Function() _now;
   final StripSink? _strips;
+  final ReportSink? _reports;
   final String modelVersion;
 
   StreamSubscription<AiReceived>? _sub;
@@ -373,6 +449,10 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
   /// outputs are theirs, even those that come after a sign-out or the next
   /// patient's start() (the stream keeps its order).
   String? _sessionPatient;
+
+  /// The wear of the last AiSessionStart: its sessionId, made then. Null
+  /// before the first session of this run.
+  String? _sessionId;
 
   /// The signed-in patient, or null.
   String? get patientId => _patientId;
@@ -439,8 +519,12 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
 
   Future<void> _onOutput(AiReceived r) async {
     // Read when the output comes, in the stream's order, before any await.
-    if (r.output is AiSessionStart) _sessionPatient = _owner;
+    if (r.output is AiSessionStart) {
+      _sessionPatient = _owner;
+      _sessionId = newOutboxId();
+    }
     final patient = _sessionPatient ?? _owner;
+    final session = _sessionId;
     switch (r.output) {
       case AiAlertOut(:final alert) || AiNoticeOut(:final alert):
         await _onAlert(alert, r.wall, patient);
@@ -448,16 +532,26 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
         await _keep('strip', patient, (patient, id) async {
           final q = s.request;
           final eventId = _windows[(q.t, q.reason, q.start, q.end)];
-          await _files.saveStrip(patient, id, s, r.wall, eventId: eventId);
+          await _files.saveStrip(patient, id, s, r.wall,
+              eventId: eventId, sessionId: session);
           (_strips ?? StripUploader.instance).stripSaved(patient);
         });
       case final AiReportOut rep:
-        await _keep('report', patient, (patient, id) =>
-            _files.saveReport(patient, id, rep, r.wall));
+        if (session == null) {
+          debugPrint('[outbox] report: no session, not kept');
+          return;
+        }
+        await _keep('report', patient, id: session, (patient, id) async {
+          await _files.saveReport(patient, id, rep, r.wall);
+          (_reports ?? ReportUploader.instance).reportSaved(patient);
+        });
       case AiHealthOut():
         debugPrint('[outbox] health: not kept');
-      case AiSessionStart(:final session):
-        debugPrint('[outbox] AI session $session started: not kept');
+      case AiSessionStart(session: final n):
+        debugPrint('[outbox] AI session $n started: wear $session');
+        if (patient != null && session != null) {
+          (_reports ?? ReportUploader.instance).sessionStarted(patient, session);
+        }
       case AiSessionFailed(:final session, :final cause):
         debugPrint('[outbox] AI session $session failed ($cause): not kept');
     }
@@ -505,16 +599,18 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
     _attempt(_jobs[alert.eventId] = _Job(alert));
   }
 
+  /// [id]: the file's id; a new one when not given.
   Future<void> _keep(String what, String? patient,
-      Future<void> Function(String patient, String id) save) async {
+      Future<void> Function(String patient, String id) save,
+      {String? id}) async {
     if (patient == null) {
       debugPrint('[outbox] $what: no patient, not kept');
       return;
     }
-    final id = newOutboxId();
+    id ??= newOutboxId();
     try {
       await save(patient, id);
-      debugPrint('[outbox] $what $id kept, not uploaded');
+      debugPrint('[outbox] $what $id kept');
     } catch (e) {
       debugPrint('[outbox] $what $id: ${e.runtimeType}');
     }

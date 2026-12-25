@@ -5,7 +5,7 @@ const logger = require('firebase-functions/logger');
 const { db, storage, Timestamp, FieldValue, ECG_BUCKET } = require('./admin');
 const { validateRecording, RETENTION_DAYS } = require('./ecgFormat');
 const { dayKey, DAY_MS } = require('./riyadh');
-const { refreshRecordingsCount } = require('./summaries');
+const { refreshRecordingsCount, DAILY_RETENTION_MS } = require('./summaries');
 
 const PATH = /^patients\/([^/]+)\/recordings\/([A-Za-z0-9_-]{8,64})\.ecg$/;
 const ALREADY_EXISTS = 6;
@@ -15,6 +15,11 @@ const EVENT_ID = /^[0-9a-f]{32}$/;
 // An alert's code, AiAlertOut's: 'VF/VT', 'AF/AFL', 'WCT', 'NSVT'...
 const ALERT_KIND = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)?$/;
 const STRIP_TIERS = Object.freeze(['emergent', 'urgent']);
+// The wear an example strip belongs to: the phone's session id (task R3).
+const SESSION_ID = /^[0-9a-f]{32}$/;
+// The kinds the decision layer asks an example strip for
+// (decision_layer.dart, DecisionLayer._example). storage.rules has the same.
+const EXAMPLE_KINDS = Object.freeze(['PAC', 'PVC', 'couplet', 'triplet', 'NSVT', 'bigeminy', 'trigeminy']);
 
 // Logs carry ids and fixed reason codes only, never health data.
 
@@ -79,10 +84,20 @@ const onRecordingUploaded = onObjectFinalized({ bucket: ECG_BUCKET }, async (eve
   const [buffer] = await file.download();             // 44 KB at most
   const meta = obj.metadata || {};
   const strip = meta.kind === 'event';
+  // The ECG of one kind of ectopy the AI found in a wear, for the doctor to
+  // confirm the AI's count (task R3). A version 2 file, as a strip.
+  const example = meta.kind === 'example';
 
-  const check = strip && !EVENT_ID.test(meta.eventId || '')
-    ? { ok: false, reason: 'bad-event-id' }
-    : validateRecording({ buffer, kind: meta.kind, nowMs: Date.now() });
+  let check;
+  if (strip && !EVENT_ID.test(meta.eventId || '')) {
+    check = { ok: false, reason: 'bad-event-id' };
+  } else if (example && !SESSION_ID.test(meta.sessionId || '')) {
+    check = { ok: false, reason: 'bad-session-id' };
+  } else if (example && !EXAMPLE_KINDS.includes(meta.exampleKind)) {
+    check = { ok: false, reason: 'bad-example-kind' };
+  } else {
+    check = validateRecording({ buffer, kind: meta.kind, nowMs: Date.now() });
+  }
   if (!check.ok) {
     logger.warn('recording rejected', { recordingId, reason: check.reason });
     await file.delete({ ignoreNotFound: true });
@@ -117,6 +132,15 @@ const onRecordingUploaded = onObjectFinalized({ bucket: ECG_BUCKET }, async (eve
       missingSamples: check.missingSamples
     });
   }
+  if (example) {
+    Object.assign(doc, {
+      sessionId: meta.sessionId,
+      exampleKind: meta.exampleKind,
+      modelVersion: text(meta.modelVersion),
+      complete: check.complete,
+      missingSamples: check.missingSamples
+    });
+  }
 
   let created = true;
   try {
@@ -133,7 +157,8 @@ const onRecordingUploaded = onObjectFinalized({ bucket: ECG_BUCKET }, async (eve
   }
   if (!created) return;
 
-  if (!strip) await refreshRecordingsCount(patientId, dayKey(h.startedAtMs));
+  // only manual recordings are counted (refreshRecordingsCount)
+  if (meta.kind === 'manual') await refreshRecordingsCount(patientId, dayKey(h.startedAtMs));
   logger.info('recording accepted', { recordingId });
 });
 
@@ -155,30 +180,43 @@ const onRecordingDeleted = onObjectDeleted({ bucket: ECG_BUCKET }, async (event)
   }
 });
 
+// How long each kind of recording nobody saved is kept, after createdAt.
+// An example strip is kept as long as the report of its wear (aiReports.js,
+// DAILY_RETENTION_MS): a finding is kept with its evidence. Its createdAt is
+// never before its wear's start, so it never goes before its report.
+const PURGE_AFTER = Object.freeze([
+  { kinds: ['manual', 'event'], afterMs: RETENTION_DAYS * DAY_MS },
+  { kinds: ['example'], afterMs: DAILY_RETENTION_MS }
+]);
+
 /**
- * Deletes recordings the patient did not save, 90 days after creation.
+ * Deletes recordings the patient did not save: manual recordings and alert
+ * strips 90 days after creation, example strips after 2 years.
  * File first, then document: a crash in between leaves a document whose
  * file is missing, which the next run cleans up, never an orphan file.
  */
 async function purgeExpiredRecordings({ nowMs, bucketName, batchSize = 200 }) {
-  const cutoff = Timestamp.fromMillis(nowMs - RETENTION_DAYS * DAY_MS);
   const bucket = storage.bucket(bucketName);
   let purged = 0;
 
-  for (;;) {
-    const snap = await db.collectionGroup('recordings')
-      .where('saved', '==', false)
-      .where('createdAt', '<', cutoff)
-      .limit(batchSize)
-      .get();
-    if (snap.empty) break;
+  for (const { kinds, afterMs } of PURGE_AFTER) {
+    const cutoff = Timestamp.fromMillis(nowMs - afterMs);
+    for (;;) {
+      const snap = await db.collectionGroup('recordings')
+        .where('saved', '==', false)
+        .where('kind', 'in', kinds)
+        .where('createdAt', '<', cutoff)
+        .limit(batchSize)
+        .get();
+      if (snap.empty) break;
 
-    for (const doc of snap.docs) {
-      await bucket.file(doc.get('storagePath')).delete({ ignoreNotFound: true });
-      await doc.ref.delete();
-      purged += 1;
+      for (const doc of snap.docs) {
+        await bucket.file(doc.get('storagePath')).delete({ ignoreNotFound: true });
+        await doc.ref.delete();
+        purged += 1;
+      }
+      if (snap.size < batchSize) break;
     }
-    if (snap.size < batchSize) break;
   }
 
   logger.info('expired recordings purged', { count: purged });
@@ -200,5 +238,7 @@ module.exports = {
   cleanMeta,
   cleanStripMeta,
   linkStripToAlert,
+  text,
+  EXAMPLE_KINDS,
   PATH
 };

@@ -576,3 +576,42 @@ test('nobody can create a care link from the client', async () => {
     patientId: SAFA, caregiverId: STRANGER, status: 'active'
   }));
 });
+
+// ------------------------------------------------------------ aiReports
+//
+// Task R3. Expected (before the first run): the AI's report of a wear is
+// read by the patient and a linked caregiver, refused to an unlinked user
+// and to a signed-out one; no client creates, changes or deletes one, the
+// patient included.
+// Result: as expected, first run (25 Dec 2026).
+
+const AI_SESSION = '0123456789abcdef0123456789abcdef';
+const seedAiReport = () => env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'users', SAFA, 'aiReports', AI_SESSION), {
+    sessionId: AI_SESSION, kind: 'periodic', atSec: 300, json: '{}', schemaVersion: 1
+  });
+});
+const aiReportRef = (db) => doc(db, 'users', SAFA, 'aiReports', AI_SESSION);
+
+test('R3: the patient and a linked caregiver read the wear report', async () => {
+  await seedAiReport();
+  await assertSucceeds(getDoc(aiReportRef(as(SAFA))));
+  await assertSucceeds(getDoc(aiReportRef(as(NORA))));
+});
+
+test('R3: an unlinked user and a signed-out one cannot read it', async () => {
+  await seedAiReport();
+  await assertFails(getDoc(aiReportRef(as(STRANGER))));
+  await assertFails(getDoc(aiReportRef(as(AHMED))));
+  await assertFails(getDoc(aiReportRef(anon())));
+});
+
+test('R3: no client writes a wear report', async () => {
+  await assertFails(setDoc(doc(as(SAFA), 'users', SAFA, 'aiReports', 'fedcba9876543210fedcba9876543210'), {
+    sessionId: 'fedcba9876543210fedcba9876543210', kind: 'final', atSec: 1, json: '{}'
+  }));
+  await seedAiReport();
+  await assertFails(updateDoc(aiReportRef(as(SAFA)), { kind: 'final' }));
+  await assertFails(deleteDoc(aiReportRef(as(SAFA))));
+  await assertFails(updateDoc(aiReportRef(as(NORA)), { kind: 'final' }));
+});

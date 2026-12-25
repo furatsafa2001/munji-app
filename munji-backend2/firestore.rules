@@ -245,6 +245,16 @@ service cloud.firestore {
         allow update, delete: if false;                  // TTL removes them
       }
 
+      // ---------------------------------------------------- aiReports
+      //
+      // The AI's report of one wear, one document per wear (its sessionId).
+      // Written by ai_report_save only, after its checks. TTL on expireAt.
+
+      match /aiReports/{sessionId} {
+        allow read: if canRead(userId);
+        allow write: if false;
+      }
+
       // -------------------------------------------------------- daily
       //
       // Recomputed by a trigger from the hourly documents.

@@ -3,7 +3,8 @@ rules_version = '2';
 // MUNJI — Cloud Storage rules
 //
 // One path holds ECG recordings: patients/{patientId}/recordings/{id}.ecg,
-// both the patient's manual recordings and the strips saved with an alert.
+// the patient's manual recordings, the strips saved with an alert, and the
+// AI's example strips of a wear.
 // The patient uploads and deletes their own files. A linked caregiver
 // reads them. The link is checked against the same caregiverIds list that
 // firestore.rules trusts, so there is one source of truth for access.
@@ -36,6 +37,11 @@ service firebase.storage {
       //   event   an alert's strip, format version 2, at most 60 s:
       //           32 + 3 x 15,000 = 45,032 bytes. It names its alert: the
       //           eventId the phone made for it (32 lowercase hex).
+      //   example the ECG of one kind of ectopy the AI found in a wear,
+      //           format version 2, the same size limit. It names its wear
+      //           (sessionId, 32 lowercase hex) and its kind (exampleKind,
+      //           one the decision layer names: decision_layer.dart,
+      //           DecisionLayer._example; recordings.js EXAMPLE_KINDS).
       function isManual() {
         return request.resource.metadata.kind == 'manual'
                && request.resource.size <= 32 * 1024;
@@ -48,11 +54,21 @@ service firebase.storage {
                && request.resource.metadata.eventId.matches('^[0-9a-f]{32}$');
       }
 
+      function isExample() {
+        return request.resource.metadata.kind == 'example'
+               && request.resource.size <= 45032
+               // a missing sessionId or exampleKind errors here, and an
+               // error denies
+               && request.resource.metadata.sessionId.matches('^[0-9a-f]{32}$')
+               && request.resource.metadata.exampleKind in
+                    ['PAC', 'PVC', 'couplet', 'triplet', 'NSVT', 'bigeminy', 'trigeminy'];
+      }
+
       allow create: if resource == null
                     && isPatient(patientId)
                     && fileName.matches('^[A-Za-z0-9_-]{8,64}[.]ecg$')
                     && request.resource.contentType == 'application/octet-stream'
-                    && (isManual() || isStrip());
+                    && (isManual() || isStrip() || isExample());
 
       allow update: if false;                // recordings are immutable
       allow delete: if isPatient(patientId);
