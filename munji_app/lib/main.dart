@@ -20,6 +20,7 @@ import 'services/background_monitor.dart';
 import 'services/device_config.dart';
 import 'services/link_service.dart';
 import 'services/med_reminders.dart';
+import 'services/push_tokens.dart';
 import 'services/sos_service.dart';
 import 'services/device_service.dart';
 import 'services/real_device_service.dart';
@@ -137,6 +138,10 @@ class _MunjiAppState extends State<MunjiApp> {
             MedReminders.instance.stop();
             SosAlerts.instance.stop();
             AlertOutbox.instance.stop();
+            // Signed out without the app's sign-out (account disabled or
+            // deleted elsewhere): this phone's token is deleted. After the
+            // app's own sign-out this does nothing.
+            PushTokens.instance.signedOutElsewhere();
             return SignInScreen(
               isArabic: _isArabic,
               onLocaleChanged: _onLocaleChanged,
@@ -316,7 +321,7 @@ class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
                 ),
                 const SizedBox(height: 8),
                 TextButton(
-                  onPressed: () => FirebaseAuth.instance.signOut(),
+                  onPressed: () => AccountService().signOut(),
                   child: Text(ar ? 'تسجيل الخروج' : 'Sign out'),
                 ),
               ],

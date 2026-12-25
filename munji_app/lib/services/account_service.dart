@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
 import 'input_rules.dart';
+import 'push_tokens.dart';
 
 /// Account creation and sign-in.
 ///
@@ -12,12 +13,23 @@ import 'input_rules.dart';
 /// checks exist so the user reads "Phone must start with +966" instead of
 /// "permission denied".
 class AccountService {
-  AccountService({FirebaseAuth? auth, FirebaseFirestore? db})
-      : _auth = auth ?? FirebaseAuth.instance,
-        _db = db ?? FirebaseFirestore.instance;
+  /// [push] and [accountDelete] are for tests; the app uses the defaults.
+  AccountService({
+    FirebaseAuth? auth,
+    FirebaseFirestore? db,
+    PushTokens? push,
+    Future<void> Function()? accountDelete,
+  })  : _auth = auth ?? FirebaseAuth.instance,
+        _db = db ?? FirebaseFirestore.instance,
+        _pushOverride = push,
+        _accountDelete = accountDelete ?? _callAccountDelete;
 
   final FirebaseAuth _auth;
   final FirebaseFirestore _db;
+  final PushTokens? _pushOverride;
+  final Future<void> Function() _accountDelete;
+
+  PushTokens get _push => _pushOverride ?? PushTokens.instance;
 
   /// Must match `firestore.rules`: ^\+[0-9]{8,15}$
 
@@ -157,7 +169,12 @@ class AccountService {
     await _db.collection('users').doc(uid).update(changes);
   }
 
-  Future<void> signOut() => _auth.signOut();
+  /// Every sign-out in the app comes here: this phone's push token is
+  /// taken off the profile and deleted first.
+  Future<void> signOut() => _push.signOut(
+        uid: _auth.currentUser?.uid,
+        authSignOut: _auth.signOut,
+      );
 
   /// Deletes the account and everything in it, for good.
   ///
@@ -175,19 +192,28 @@ class AccountService {
       EmailAuthProvider.credential(email: email, password: password),
     );
     await user.getIdToken(true);
-    try {
-      await FirebaseFunctions.instanceFor(region: 'me-central1')
+    // The push token is deleted only once the server has deleted the
+    // account; if it fails, the token is left as it is.
+    await _push.deleteAccount(
+      callDelete: () async {
+        try {
+          await _accountDelete();
+        } on FirebaseFunctionsException catch (e) {
+          throw AccountException(
+            'delete-failed:${e.code}',
+            'The account could not be deleted. Check your connection and try again.',
+            'تعذّر حذف الحساب. تأكد من اتصالك بالإنترنت ثم حاول مرة أخرى.',
+          );
+        }
+      },
+      authSignOut: _auth.signOut,
+    );
+  }
+
+  static Future<void> _callAccountDelete() =>
+      FirebaseFunctions.instanceFor(region: 'me-central1')
           .httpsCallable('accountDelete')
           .call<Map<String, dynamic>>();
-    } on FirebaseFunctionsException catch (e) {
-      throw AccountException(
-        'delete-failed:${e.code}',
-        'The account could not be deleted. Check your connection and try again.',
-        'تعذّر حذف الحساب. تأكد من اتصالك بالإنترنت ثم حاول مرة أخرى.',
-      );
-    }
-    await _auth.signOut();
-  }
 
   Future<void> sendPasswordReset(String email) =>
       _auth.sendPasswordResetEmail(email: email.trim());
