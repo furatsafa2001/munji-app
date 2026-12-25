@@ -3,12 +3,11 @@ const { onSchedule } = require('firebase-functions/v2/scheduler');
 const logger = require('firebase-functions/logger');
 
 const { db, storage, Timestamp, FieldValue, ECG_BUCKET } = require('./admin');
-const { validateRecording } = require('./ecgFormat');
+const { validateRecording, RETENTION_DAYS } = require('./ecgFormat');
 const { dayKey, DAY_MS } = require('./riyadh');
 const { refreshRecordingsCount } = require('./summaries');
 
 const PATH = /^patients\/([^/]+)\/recordings\/([A-Za-z0-9_-]{8,64})\.ecg$/;
-const RETENTION_DAYS = 90;
 const ALREADY_EXISTS = 6;
 
 // The id the phone makes for an alert (alert contract, decision 6).
