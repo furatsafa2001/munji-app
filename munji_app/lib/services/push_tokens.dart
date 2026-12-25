@@ -38,6 +38,10 @@ class FirebasePushTokenSource implements PushTokenSource {
 ///   user's alerts.
 /// - [deleteAccount]: after the server deleted the account (and with it
 ///   the document), deletes the token, then signs out.
+/// - [signedOutElsewhere]: the user is gone without either of those (the
+///   account disabled or deleted in the console, the session revoked).
+///   Deletes the token. If the app was not running then, the next sign-in
+///   of someone else on this phone deletes it first (see [ownerKey]).
 ///
 /// No network never blocks sign-in or sign-out: every step has a time
 /// limit, and a failed save is tried again when the app comes back to the
@@ -67,6 +71,12 @@ class PushTokens with WidgetsBindingObserver {
   /// The phone-wide flag: this phone's token may still be live and must be
   /// deleted before any token is added again.
   static const pendingDeleteKey = 'push_token_delete_pending';
+
+  /// The user whose profile holds this phone's token. Cleared by [signOut],
+  /// [deleteAccount] and [signedOutElsewhere]. Still set for someone else at
+  /// [start]: that user left without the app knowing, so their profile may
+  /// still hold a live token, and it is deleted before any is added.
+  static const ownerKey = 'push_token_owner';
 
   final Duration timeout;
   final PushTokenSource? _sourceOverride;
@@ -105,7 +115,20 @@ class PushTokens with WidgetsBindingObserver {
       _observing = true;
       WidgetsBinding.instance.addObserver(this);
     }
+    await _forgetOtherOwner(uid);
     await _try(uid, session);
+  }
+
+  /// The user is gone (auth is null), and not through [signOut] or
+  /// [deleteAccount], which stop first. Their profile can no longer be
+  /// written, so no arrayRemove: deleting the token makes the copy there
+  /// dead. A failed delete is kept as pending, like in [signOut].
+  Future<void> signedOutElsewhere() async {
+    if (_uid == null) return;
+    stop();
+    _log('[push] signed out elsewhere');
+    await _deleteToken();
+    await _forgetOwner();
   }
 
   /// Back in the app: one more try, only if the last one did not save.
@@ -179,6 +202,7 @@ class PushTokens with WidgetsBindingObserver {
       }
     }
     await _deleteToken();
+    await _forgetOwner();
     await authSignOut();
   }
 
@@ -192,6 +216,7 @@ class PushTokens with WidgetsBindingObserver {
     await callDelete();
     stop();
     await _deleteToken();
+    await _forgetOwner();
     await authSignOut();
   }
 
@@ -208,10 +233,41 @@ class PushTokens with WidgetsBindingObserver {
         'fcmTokens': FieldValue.arrayUnion([token]),
       }).timeout(timeout);
       _log('[push] token saved');
-      return true;
     } catch (e) {
       _log('[push] save failed: ${_code(e)}');
       return false;
+    }
+    // Only for the user still signed in: a late save of the last one is
+    // followed by their sign-out's deleteToken.
+    if (session == _session) {
+      try {
+        await _prefs.setString(ownerKey, uid);
+      } catch (e) {
+        _log('[push] owner not kept: ${_code(e)}');
+      }
+    }
+    return true;
+  }
+
+  /// A token saved for another user who left without the app knowing:
+  /// mark it to be deleted before anything is added for [uid].
+  Future<void> _forgetOtherOwner(String uid) async {
+    try {
+      final owner = await _prefs.getString(ownerKey);
+      if (owner == null || owner == uid) return;
+      await _prefs.setBool(pendingDeleteKey, true);
+      await _prefs.remove(ownerKey);
+      _log('[push] token of another user to delete');
+    } catch (e) {
+      _log('[push] owner not read: ${_code(e)}');
+    }
+  }
+
+  Future<void> _forgetOwner() async {
+    try {
+      await _prefs.remove(ownerKey);
+    } catch (e) {
+      _log('[push] owner not cleared: ${_code(e)}');
     }
   }
 

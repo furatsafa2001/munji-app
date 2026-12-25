@@ -138,7 +138,10 @@ class _MunjiAppState extends State<MunjiApp> {
             MedReminders.instance.stop();
             SosAlerts.instance.stop();
             AlertOutbox.instance.stop();
-            PushTokens.instance.stop();
+            // Signed out without the app's sign-out (account disabled or
+            // deleted elsewhere): this phone's token is deleted. After the
+            // app's own sign-out this does nothing.
+            PushTokens.instance.signedOutElsewhere();
             return SignInScreen(
               isArabic: _isArabic,
               onLocaleChanged: _onLocaleChanged,

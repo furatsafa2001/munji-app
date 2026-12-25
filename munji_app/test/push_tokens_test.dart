@@ -485,4 +485,79 @@ void main() {
     await leaveAndComeBack();
     expect(await tokens(_uid2), [_tokA]);
   });
+
+  group('F13 signed out without the app (auth turned null)', () {
+    Future<String?> owner() =>
+        SharedPreferencesAsync().getString(PushTokens.ownerKey);
+
+    // Expected: while the app runs, auth turns null without our sign-out:
+    // deleteToken is called, and no getToken or arrayRemove (the profile
+    // can no longer be written, so user one's list still holds the now
+    // dead token). No flag is left. User two then signs in and gets the
+    // new token, never the old one.
+    test('while the app runs: the token is deleted', () async {
+      final run = launch();
+      await run.start(_uid1);
+      expect(await owner(), _uid1);
+      events.clear();
+
+      await run.signedOutElsewhere();
+      expect(events, ['deleteToken']);
+      expect(await tokens(_uid1), [_tokOther, _tokA]);
+      expect(await pending(), isNull);
+      expect(await owner(), isNull);
+
+      events.clear();
+      await run.start(_uid2);
+      expect(events, ['getToken']);
+      expect(await tokens(_uid2), [_tokB]);
+    });
+
+    // Expected: after the app's own sign-out, auth turning null does
+    // nothing more: one deleteToken in all, from the sign-out.
+    test('after our own sign-out: nothing more', () async {
+      final run = launch();
+      await run.start(_uid1);
+      await run.signOut(uid: _uid1, authSignOut: () async {});
+      await run.signedOutElsewhere();
+      expect(events.where((e) => e == 'deleteToken'), hasLength(1));
+    });
+
+    // Expected: deleteToken fails offline, so the flag is kept; user two
+    // gets nothing until a later deleteToken succeeds (as in F9).
+    test('offline: the delete stays pending', () async {
+      final run = launch();
+      await run.start(_uid1);
+      source.failDelete = true;
+      await run.signedOutElsewhere();
+      expect(await pending(), isTrue);
+
+      await launch().start(_uid2);
+      expect(await tokens(_uid2), isEmpty);
+    });
+
+    // Expected: it happened while the app was not running, so nothing ran
+    // then. On the next launch, user two signs in: user one is still the
+    // owner, so deleteToken goes first, then getToken, and user two gets
+    // the new token. User two signing in again on a later launch is the
+    // owner: no deleteToken.
+    // (Comment fixed after the first run: it said "user one", while the
+    // test checks user two. The test itself was not changed.)
+    test('while the app was closed: deleted at the next sign-in of someone '
+        'else', () async {
+      await launch().start(_uid1);
+      expect(await owner(), _uid1);
+
+      events.clear();
+      await launch().start(_uid2);
+      expect(events, ['deleteToken', 'getToken']);
+      expect(await tokens(_uid2), [_tokB]);
+      expect(await owner(), _uid2);
+      expect(await pending(), isNull);
+
+      events.clear();
+      await launch().start(_uid2);
+      expect(events, ['getToken']);
+    });
+  });
 }
