@@ -134,7 +134,10 @@ class PushTokens with WidgetsBindingObserver {
         _log('[push] get failed: ${_code(e)}');
         return;
       }
-      if (await _add(uid, session, token)) _needsRetry = false;
+      // A save that ends after another user signed in is not theirs.
+      if (await _add(uid, session, token) && session == _session) {
+        _needsRetry = false;
+      }
     } finally {
       _trying = false;
     }

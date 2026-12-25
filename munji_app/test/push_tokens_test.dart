@@ -58,6 +58,19 @@ class _FakeSource implements PushTokenSource {
   }
 }
 
+/// The phone's preferences; while [gate] is set, reading a flag waits.
+base class _GatedPrefs extends InMemorySharedPreferencesAsync {
+  _GatedPrefs() : super.empty();
+  Completer<void>? gate;
+
+  @override
+  Future<bool?> getBool(String key, SharedPreferencesOptions options) async {
+    final g = gate;
+    if (g != null) await g.future;
+    return super.getBool(key, options);
+  }
+}
+
 class _FakeCred extends Fake implements UserCredential {}
 
 class _FakeUser extends Fake implements User {
@@ -432,5 +445,44 @@ void main() {
     await leaveAndComeBack();
     expect(await tokens(_uid2), [_tokA]);
     expect(await tokens(_uid1), [_tokOther]);
+  });
+
+  // Expected: user one's save is held after its session check (here at
+  // the read of the pending flag; on a phone, the update in flight).
+  // Sign-out (stop) and user two signs in while it is held, so user two's
+  // try returns at once. The old save then ends: it lands in user one's
+  // list (it was started before the sign-out) and _add returns true, but
+  // the session has changed, so user two still needs a retry. Back in the
+  // app: user two's token is saved.
+  // Without the session check: the return to the app does nothing and
+  // user two's list stays empty.
+  test('F12 a save that ends after the next user signed in does not stop '
+      'the retry', () async {
+    final prefs = _GatedPrefs();
+    SharedPreferencesAsyncPlatform.instance = prefs;
+    final run = launch();
+    source.gate = Completer<String?>();
+    final first = run.start(_uid1);
+    await pumpEventQueue();
+    expect(events, ['getToken']);
+
+    final held = Completer<void>();
+    prefs.gate = held;
+    final token = source.gate!;
+    source.gate = null;
+    token.complete(_tokA);
+    await pumpEventQueue();
+
+    run.stop();
+    await run.start(_uid2);
+
+    prefs.gate = null;
+    held.complete();
+    await first;
+    expect(await tokens(_uid1), [_tokOther, _tokA]);
+    expect(await tokens(_uid2), isEmpty);
+
+    await leaveAndComeBack();
+    expect(await tokens(_uid2), [_tokA]);
   });
 }
