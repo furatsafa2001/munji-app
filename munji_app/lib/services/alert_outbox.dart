@@ -18,12 +18,15 @@ import 'device_service.dart' show MunjiDevice;
 import 'link_service.dart';
 import 'sos_service.dart'
     show PhoneSosAlerts, SosSendState, sosAlertLifetime;
+import 'strip_uploader.dart' show StripSink, StripUploader;
 
 // The outbox (task 10): the one listener of MunjiDevice.aiOutputs. Every
 // alert of the AI is saved on the phone first, shown to the patient, then
 // sent to the server with `alert_raise` until the server has it or its hour
 // is over, as an SOS is (sos_service.dart). ECG strips and reports are kept
-// in files until they are uploaded (a later task).
+// in files; an alert's strip is uploaded by StripUploader
+// (strip_uploader.dart), told each time one is saved. Reports wait for a
+// later task.
 //
 // Logs carry the alert's id, its kind and its state only: never a heart
 // rate, the evidence or a report.
@@ -327,6 +330,7 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
     OutboxFiles? files,
     AlertCall? call,
     DateTime Function()? now,
+    this._strips,
     this.modelVersion = aiModelVersion,
   })  : _outputs = outputs ?? (() => MunjiDevice.aiOutputs),
         _store = store ?? PrefsOutboxStore(),
@@ -350,6 +354,7 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
   final OutboxFiles _files;
   final AlertCall _call;
   final DateTime Function() _now;
+  final StripSink? _strips;
   final String modelVersion;
 
   StreamSubscription<AiReceived>? _sub;
@@ -440,10 +445,11 @@ class AlertOutbox with WidgetsBindingObserver implements PatientAlertFeed {
       case AiAlertOut(:final alert) || AiNoticeOut(:final alert):
         await _onAlert(alert, r.wall, patient);
       case final AiStripOut s:
-        await _keep('strip', patient, (patient, id) {
+        await _keep('strip', patient, (patient, id) async {
           final q = s.request;
           final eventId = _windows[(q.t, q.reason, q.start, q.end)];
-          return _files.saveStrip(patient, id, s, r.wall, eventId: eventId);
+          await _files.saveStrip(patient, id, s, r.wall, eventId: eventId);
+          (_strips ?? StripUploader.instance).stripSaved(patient);
         });
       case final AiReportOut rep:
         await _keep('report', patient, (patient, id) =>

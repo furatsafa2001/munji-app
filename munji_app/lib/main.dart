@@ -22,6 +22,7 @@ import 'services/link_service.dart';
 import 'services/med_reminders.dart';
 import 'services/push_tokens.dart';
 import 'services/sos_service.dart';
+import 'services/strip_uploader.dart';
 import 'services/device_service.dart';
 import 'services/real_device_service.dart';
 import 'screens/sign_in_screen.dart';
@@ -138,6 +139,7 @@ class _MunjiAppState extends State<MunjiApp> {
             MedReminders.instance.stop();
             SosAlerts.instance.stop();
             AlertOutbox.instance.stop();
+            StripUploader.instance.stop();
             // Signed out without the app's sign-out (account disabled or
             // deleted elsewhere): this phone's token is deleted. After the
             // app's own sign-out this does nothing.

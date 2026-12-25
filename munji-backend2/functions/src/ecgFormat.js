@@ -47,6 +47,18 @@
  * for about one value in six). A real count of -32768 (a saturated signal)
  * is written as -32767, one count (1.5 uV) away, so it never reads as
  * missing.
+ *
+ * How old a file may be when it lands (its startedAtMs against the
+ * server's clock):
+ *   version 1  7 days (MANUAL_MAX_AGE_MS): the offline upload queue's
+ *              limit, a number of ours, not a medical one.
+ *   version 2  RETENTION_DAYS (90): an alert's ECG is clinical data, and a
+ *              phone that was offline for a week must not lose it. 90 days
+ *              is how long the server keeps a recording nobody saved
+ *              (purgeExpiredRecordings in recordings.js), so a strip is
+ *              accepted as long as it could have been kept at all. The app
+ *              gives up an hour earlier (strip_uploader.dart), the margin
+ *              for an upload in flight.
  */
 
 const HEADER_BYTES = 32;
@@ -61,8 +73,14 @@ const MISSING_SAMPLE = -32768;
 const PRESENT_FLAGS = Object.freeze([-1, 0, 1]);
 const MISSING_FLAGS = Object.freeze([2, 3, 4]);
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Days the server keeps a recording nobody saved (recordings.js), and the
+// oldest an alert strip may be when it lands. One constant for both.
+const RETENTION_DAYS = 90;
+
 const MAX_FUTURE_MS = 5 * 60 * 1000;          // phone clock drift we tolerate
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;   // offline upload queue limit
+const MANUAL_MAX_AGE_MS = 7 * DAY_MS;         // offline upload queue limit
+const STRIP_MAX_AGE_MS = RETENTION_DAYS * DAY_MS;
 
 /** Size of a version 1 file. */
 function expectedBytes(durationSec) {
@@ -86,8 +104,8 @@ function parseHeader(buf) {
   };
 }
 
-function badStartTime(h, nowMs) {
-  return h.startedAtMs > nowMs + MAX_FUTURE_MS || h.startedAtMs < nowMs - MAX_AGE_MS;
+function badStartTime(h, nowMs, maxAgeMs) {
+  return h.startedAtMs > nowMs + MAX_FUTURE_MS || h.startedAtMs < nowMs - maxAgeMs;
 }
 
 /** Version 1, unchanged since the manual recording shipped. */
@@ -98,7 +116,7 @@ function validateManual(buffer, h, nowMs) {
   if (!(h.uvPerLsb > 0 && h.uvPerLsb < 100)) return { ok: false, reason: 'bad-scale' };
   if (h.sampleCount !== durationSec * SAMPLE_RATE_HZ) return { ok: false, reason: 'bad-sample-count' };
   if (buffer.length !== expectedBytes(durationSec)) return { ok: false, reason: 'bad-size' };
-  if (badStartTime(h, nowMs)) return { ok: false, reason: 'bad-start-time' };
+  if (badStartTime(h, nowMs, MANUAL_MAX_AGE_MS)) return { ok: false, reason: 'bad-start-time' };
   return { ok: true, durationSec, header: h };
 }
 
@@ -116,7 +134,7 @@ function validateStrip(buffer, h, nowMs) {
   for (let i = 25; i < HEADER_BYTES; i++) {
     if (buffer[i] !== 0) return { ok: false, reason: 'bad-reserved' };
   }
-  if (badStartTime(h, nowMs)) return { ok: false, reason: 'bad-start-time' };
+  if (badStartTime(h, nowMs, STRIP_MAX_AGE_MS)) return { ok: false, reason: 'bad-start-time' };
 
   const flagsAt = HEADER_BYTES + n * 2;
   let missingSamples = 0;
@@ -188,6 +206,7 @@ module.exports = {
   DURATION_BY_KIND,
   MAX_STRIP_SAMPLES,
   MISSING_SAMPLE,
+  RETENTION_DAYS,
   expectedBytes,
   expectedStripBytes,
   parseHeader,

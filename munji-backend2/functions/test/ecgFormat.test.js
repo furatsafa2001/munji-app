@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const {
   buildRecording, validateRecording, parseHeader, expectedBytes, expectedStripBytes,
   HEADER_BYTES, MISSING_SAMPLE
@@ -135,7 +137,8 @@ test.each([
   ['a missing sample filled in', () => { const b = strip(); b.writeInt16LE(0, HEADER_BYTES + 2 * 5100); return b; }, 'bad-missing'],
   ['wrong sample rate', () => { const b = strip(); b.writeUInt16LE(256, 6); return b; }, 'bad-sample-rate'],
   ['zero scale', () => { const b = strip(); b.writeFloatLE(0, 8); return b; }, 'bad-scale'],
-  ['start too old', () => strip({ startedAtMs: NOW - 8 * 86400_000 }), 'bad-start-time'],
+  // 90 days for a strip (RETENTION_DAYS); the manual case above keeps 8 days.
+  ['start too old', () => strip({ startedAtMs: NOW - 91 * 86400_000 }), 'bad-start-time'],
   ['tiny file', () => Buffer.alloc(8), 'header-missing']
 ])('R3: rejects a strip with %s', (_, make, reason) => {
   expect(validateRecording({ buffer: make(), kind: 'event', nowMs: NOW })).toEqual({ ok: false, reason });
@@ -143,4 +146,43 @@ test.each([
 
 test('the builder refuses flags that do not match the samples', () => {
   expect(() => buildRecording({ samples: [1, 2], flags: [0], startedAtMs: NOW })).toThrow();
+});
+
+// ── the shared fixture: the app's writer makes the same bytes (U1) ──
+//
+// strip_v2_fixture.ecg: 1,000 samples at 250 Hz, started 1798200000000,
+// complete 0, three gaps of 50 missing samples (flags 2, 3 and 4).
+// Each case: its expected result, written before the first run, then the
+// result.
+
+const FIXTURE_START = 1798200000000;
+const fixture = () => fs.readFileSync(path.join(__dirname, 'fixtures', 'strip_v2_fixture.ecg'));
+const fixtureFields = {
+  ok: true,
+  durationSec: 4,
+  complete: false,
+  missingSamples: 150,
+  header: { version: 2, sampleCount: 1000, startedAtMs: FIXTURE_START }
+};
+
+test('J1: the fixture passes a minute after its start', () => {
+  // Expected: ok true, durationSec 4, complete false, missingSamples 150,
+  // version 2, sampleCount 1000, startedAtMs 1798200000000.
+  // Result: as expected (25 Dec 2026).
+  const r = validateRecording({ buffer: fixture(), kind: 'event', nowMs: FIXTURE_START + 60_000 });
+  expect(r).toMatchObject(fixtureFields);
+});
+
+test('J2: the fixture passes 89 days after its start', () => {
+  // Expected: the same fields as J1 (a strip is accepted up to 90 days).
+  // Result: as expected (25 Dec 2026).
+  const r = validateRecording({ buffer: fixture(), kind: 'event', nowMs: FIXTURE_START + 89 * 86400_000 });
+  expect(r).toMatchObject(fixtureFields);
+});
+
+test('J3: the fixture is refused 91 days after its start', () => {
+  // Expected: ok false, reason bad-start-time.
+  // Result: as expected (25 Dec 2026).
+  const r = validateRecording({ buffer: fixture(), kind: 'event', nowMs: FIXTURE_START + 91 * 86400_000 });
+  expect(r).toEqual({ ok: false, reason: 'bad-start-time' });
 });
