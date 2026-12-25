@@ -164,3 +164,61 @@ test('a revoked caregiver loses file access immediately', async () => {
 test('anything outside patients/ is closed', async () => {
   await assertFails(uploadBytes(ref(st(SAFA), 'public/x.ecg'), BYTES, META));
 });
+
+// ── example strips (kind 'example', task R3) ──
+//
+// Expected (before the first run): a 10 s example strip (7,532 bytes) and a
+// 60 s one (45,032) with kind example, its sessionId (32 hex), an
+// exampleKind the decision layer names and modelVersion are accepted, for
+// each of the 7 kinds; refused without sessionId, with a sessionId that is
+// not 32 lowercase hex, without exampleKind, with an unknown one, over
+// 45,032 bytes, and from a caregiver.
+// Result: as expected, first run (25 Dec 2026).
+
+const SESSION_ID = '0123456789abcdef0123456789abcdef';
+const EXAMPLE = new Uint8Array(32 + 3 * 2500);       // 10 s, format version 2
+const exampleMeta = (extra = {}) => ({
+  contentType: 'application/octet-stream',
+  customMetadata: {
+    kind: 'example', sessionId: SESSION_ID, exampleKind: 'PVC', modelVersion: 'munji-ai-4da96f1', ...extra
+  }
+});
+
+test.each(['PAC', 'PVC', 'couplet', 'triplet', 'NSVT', 'bigeminy', 'trigeminy'])(
+  'R3: an example strip of kind %s is accepted', async (exampleKind) => {
+    await assertSucceeds(uploadBytes(ref(st(SAFA), newPath()), EXAMPLE, exampleMeta({ exampleKind })));
+  });
+
+test('R3: a 60 s example strip is accepted', async () => {
+  await assertSucceeds(uploadBytes(ref(st(SAFA), newPath()), STRIP, exampleMeta()));
+});
+
+test('R3: an example strip without sessionId is rejected', async () => {
+  const meta = exampleMeta();
+  delete meta.customMetadata.sessionId;
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), EXAMPLE, meta));
+});
+
+test.each([
+  ['too short', '0123456789abcdef'],
+  ['upper case', '0123456789ABCDEF0123456789ABCDEF'],
+  ['not hex', 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz']
+])('R3: an example strip whose sessionId is %s is rejected', async (_, sessionId) => {
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), EXAMPLE, exampleMeta({ sessionId })));
+});
+
+test('R3: an example strip without exampleKind, or of an unknown kind, is rejected', async () => {
+  const meta = exampleMeta();
+  delete meta.customMetadata.exampleKind;
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), EXAMPLE, meta));
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), EXAMPLE, exampleMeta({ exampleKind: 'sinus' })));
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), EXAMPLE, exampleMeta({ exampleKind: 'pvc' })));
+});
+
+test('R3: an example strip over 45,032 bytes is rejected', async () => {
+  await assertFails(uploadBytes(ref(st(SAFA), newPath()), new Uint8Array(45033), exampleMeta()));
+});
+
+test('R3: a caregiver cannot upload an example strip for the patient', async () => {
+  await assertFails(uploadBytes(ref(st(NORA), newPath()), EXAMPLE, exampleMeta()));
+});

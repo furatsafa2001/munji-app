@@ -3,7 +3,9 @@ const { db, Timestamp, FieldValue } = require('./admin');
 const { computeDailyVitals } = require('./daily');
 const { dayStartMs, DAY_MS } = require('./riyadh');
 
-const DAILY_RETENTION_MS = 730 * DAY_MS;   // two years
+// Two years. Also how long the AI's wear reports (aiReports.js) and their
+// example strips (recordings.js) are kept: one constant for all three.
+const DAILY_RETENTION_MS = 730 * DAY_MS;
 
 function dailyRef(patientId, key) {
   return db.doc(`users/${patientId}/daily/${key}`);
@@ -58,4 +60,4 @@ const onHourlyCreated = onDocumentCreated('users/{patientId}/hourly/{hourId}', a
   await recomputeDailyVitals(patientId, hourId.slice(0, 8));
 });
 
-module.exports = { onHourlyCreated, recomputeDailyVitals, refreshRecordingsCount };
+module.exports = { onHourlyCreated, recomputeDailyVitals, refreshRecordingsCount, DAILY_RETENTION_MS };

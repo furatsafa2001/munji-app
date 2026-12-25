@@ -14,15 +14,20 @@ import 'alert_outbox.dart' show DirOutboxFiles;
 import 'recording_service.dart' show RecordingService;
 import 'strip_file.dart';
 
-// The alert strips' upload (task R2). The outbox keeps each strip of an
-// alert as a JSON file (DirOutboxFiles.saveStrip); this sends it to the
-// server as an .ecg file (strip_file.dart), one at a time, the oldest
-// first. The server checks it (onRecordingUploaded), creates
-// users/<uid>/recordings/<id> and links it to its alert (stripId).
+// The strips' upload (tasks R2 and R3). The outbox keeps each strip as a
+// JSON file (DirOutboxFiles.saveStrip); this sends it to the server as an
+// .ecg file (strip_file.dart), one at a time, the oldest first. The server
+// checks it (onRecordingUploaded) and creates users/<uid>/recordings/<id>.
 //
-// Only a strip that names its alert (eventId) is sent. A strip without one
-// (the doctor's example strips) and the reports stay on the phone,
-// untouched: the server has no place for them yet.
+// Two kinds are sent:
+// - an alert strip, one that names its alert (eventId): kind `event`; the
+//   server links it to its alert (stripId);
+// - an example strip (task R3), reason `example:<kind>` with the wear's
+//   sessionId: kind `example`, with sessionId and exampleKind, the ECG the
+//   doctor reads to confirm the AI's count of that kind.
+// Any other strip is left untouched. The reports are ReportUploader's
+// (report_uploader.dart), which also deletes the example strips from
+// before R3 (no sessionId).
 //
 // Logs carry the strip's id, its state and a fixed reason code only:
 // never a sample, a flag, a heart rate or a name.
@@ -115,8 +120,9 @@ abstract interface class StripSink {
 
 /// What one strip came to, in a pass.
 enum _Outcome {
-  /// Untouched (no eventId, rejected before, not this patient's, refused
-  /// by the writer), or done with: uploaded, expired, rejected.
+  /// Untouched (neither an alert's nor an example strip, rejected before,
+  /// not this patient's, refused by the writer), or done with: uploaded,
+  /// expired, rejected.
   next,
 
   /// Uploaded, the server still checking: its document is looked for again
@@ -130,8 +136,8 @@ enum _Outcome {
   stopped,
 }
 
-/// Sends the signed-in patient's alert strips, one at a time, the oldest
-/// `wall` first.
+/// Sends the signed-in patient's alert and example strips, one at a time,
+/// the oldest `wall` first.
 class StripUploader with WidgetsBindingObserver implements StripSink {
   StripUploader({
     StripBackend? backend,
@@ -157,6 +163,9 @@ class StripUploader with WidgetsBindingObserver implements StripSink {
   static const longestWait = Duration(minutes: 10);
 
   static final _hexId = RegExp(r'^[0-9a-f]{32}$');
+
+  /// An example strip's reason: `example:<kind>` (DecisionLayer._example).
+  static const examplePrefix = 'example:';
 
   final StripBackend _backend;
   final DirOutboxFiles _files;
@@ -303,8 +312,8 @@ class StripUploader with WidgetsBindingObserver implements StripSink {
   }
 
   /// The patient's strip files that may be sent: this patient's, named by
-  /// their alert, not rejected. The others (and `.tmp` files, and reports)
-  /// are left as they are.
+  /// their alert or an example strip of a wear, not rejected. The others
+  /// (and `.tmp` files, and reports) are left as they are.
   Future<List<_Saved>> _read(String uid) async {
     final dir = await _files.dirOf(uid);
     final out = <_Saved>[];
@@ -324,16 +333,47 @@ class StripUploader with WidgetsBindingObserver implements StripSink {
           case {
             'id': final String id,
             'patientId': final String patient,
-            'eventId': final String eventId,
             'wall': final int wall,
           }
           when _hexId.hasMatch(id) &&
-              _hexId.hasMatch(eventId) &&
               patient == uid &&
               name == 'strip_$id.json' &&
               j['uploadState'] != 'rejected' &&
               !_rejected.contains(id)) {
-        out.add(_Saved(f, id, eventId, wall, j));
+        final reason = j['request'] is Map
+            ? (j['request'] as Map)['reason']
+            : null;
+        final Map<String, String> meta;
+        if (j['eventId'] case final String eventId
+            when _hexId.hasMatch(eventId)) {
+          final alertKind = reason is String ? reason : null;
+          final tier = alertKinds[alertKind]?.tier;
+          final tierName = tier == AlertTier.emergent ||
+                  tier == AlertTier.urgent
+              ? tier!.name
+              : null;
+          meta = {
+            'kind': 'event',
+            'eventId': eventId,
+            'alertKind': ?alertKind,
+            'tier': ?tierName,
+            'modelVersion': modelVersion,
+          };
+        } else if (j['sessionId'] case final String sessionId
+            when _hexId.hasMatch(sessionId) &&
+                reason is String &&
+                reason.startsWith(examplePrefix) &&
+                reason.length > examplePrefix.length) {
+          meta = {
+            'kind': 'example',
+            'sessionId': sessionId,
+            'exampleKind': reason.substring(examplePrefix.length),
+            'modelVersion': modelVersion,
+          };
+        } else {
+          continue;
+        }
+        out.add(_Saved(f, id, wall, j, meta));
       }
     }
     return out;
@@ -367,27 +407,12 @@ class StripUploader with WidgetsBindingObserver implements StripSink {
       };
       if (bytes == null) return _Outcome.next;
 
-      final reason = s.json['request'] is Map
-          ? (s.json['request'] as Map)['reason']
-          : null;
-      final alertKind = reason is String ? reason : null;
-      final tier = alertKinds[alertKind]?.tier;
-      final tierName = tier == AlertTier.emergent || tier == AlertTier.urgent
-          ? tier!.name
-          : null;
-
       try {
         await _backend.put(
           path,
           bytes,
           contentType: 'application/octet-stream',
-          customMetadata: {
-            'kind': 'event',
-            'eventId': s.eventId,
-            'alertKind': ?alertKind,
-            'tier': ?tierName,
-            'modelVersion': modelVersion,
-          },
+          customMetadata: s.meta,
         );
       } on FirebaseException catch (e) {
         if (e.code != 'unauthorized') rethrow;
@@ -451,10 +476,12 @@ class StripUploader with WidgetsBindingObserver implements StripSink {
 
 /// A strip file that may be sent.
 class _Saved {
-  _Saved(this.file, this.id, this.eventId, this.wall, this.json);
+  _Saved(this.file, this.id, this.wall, this.json, this.meta);
   final File file;
   final String id;
-  final String eventId;
   final int wall;
   final Map<String, Object?> json;
+
+  /// Its upload's customMetadata: an alert strip's or an example strip's.
+  final Map<String, String> meta;
 }

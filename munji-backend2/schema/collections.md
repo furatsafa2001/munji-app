@@ -149,31 +149,38 @@ shown as not current.
 Created by `onRecordingUploaded` only after the `.ecg` file passes
 validation. File: `patients/{patientId}/recordings/{recordingId}.ecg`
 (format in `functions/src/ecgFormat.js`: version 1 for `manual`, version 2
-for `event`). An `event` recording is an alert's strip: the ECG from 30 s
-before the alert to 30 s after it, with its gaps marked, never filled.
+for `event` and `example`). An `event` recording is an alert's strip: the ECG
+from 30 s before the alert to 30 s after it, with its gaps marked, never
+filled. An `example` recording is the ECG (10 s) of one kind of ectopy the AI
+found in a wear, the first of that kind each day: the doctor reads it to
+confirm the AI's count, which is not exact enough to stand alone.
 
 | Field | Type | Writer | Notes |
 |---|---|---|---|
-| `kind` | string | server | `manual` (30 s) \| `event` (an alert's strip, at most 60 s) |
-| `eventId` | string? | server | event strips only: the alert's id, `users/{uid}/events/{eventId}` (32 lowercase hex, upload metadata) |
+| `kind` | string | server | `manual` (30 s) \| `event` (an alert's strip, at most 60 s) \| `example` (an example strip of a wear, at most 60 s) |
+| `eventId` | string? | server | event strips only: the alert's id, `users/{uid}/events/{eventId}` (32 lowercase hex, upload metadata). `example`: null |
+| `sessionId` | string | server | example strips only: the wear, `users/{uid}/aiReports/{sessionId}` (32 lowercase hex, upload metadata) |
+| `exampleKind` | string | server | example strips only: `PAC` \| `PVC` \| `couplet` \| `triplet` \| `NSVT` \| `bigeminy` \| `trigeminy` (upload metadata; `recordings.js` `EXAMPLE_KINDS`, `storage.rules`) |
 | `startedAt` | timestamp | server | from the file header: the first sample, even a missing one |
 | `durationSec` | number | server | `manual`: 30. `event`: its real length, samples / 250 (up to 60, may be fractional) |
-| `complete` | bool | server | event strips only. `false`: the wear ended before the window's end, so the strip is shorter |
-| `missingSamples` | int | server | event strips only. Samples marked missing in the file (Bluetooth, patch or intended gap) |
+| `complete` | bool | server | event and example strips only. `false`: the wear ended before the window's end, so the strip is shorter |
+| `missingSamples` | int | server | event and example strips only. Samples marked missing in the file (Bluetooth, patch or intended gap) |
 | `sampleRateHz` | number | server | 250 |
 | `uvPerLsb` | number | server | from the file header |
 | `storagePath` | string | server | |
 | `avgHr` | number? | server | from upload metadata |
 | `rmssd` | number? | server | HRV over the recording, ms, from upload metadata. Premature beats are left out; null when too few clean beats or too many irregular ones. This is the only HRV the app shows (home screens and reports) |
 | `deviceSerial`, `firmware` | string? | server | traceability |
-| `resultCode`, `resultTier`, `modelVersion` | string? | server | `manual`: null. `event`: from upload metadata (`alertKind`, e.g. `VF/VT`; `tier`, `emergent` \| `urgent`; `modelVersion`), null when missing or not of that shape. The model's confidence is never stored |
+| `resultCode`, `resultTier`, `modelVersion` | string? | server | `manual`: null. `event`: from upload metadata (`alertKind`, e.g. `VF/VT`; `tier`, `emergent` \| `urgent`; `modelVersion`), null when missing or not of that shape. `example`: `resultCode` and `resultTier` null, `modelVersion` from upload metadata. The model's confidence is never stored |
 | `saved` | bool | **patient** | the only field a client may change |
 | `createdAt` | timestamp | server | |
 
-Unsaved recordings, strips included, are deleted 90 days after `createdAt`
-by `purgeRecordingsDaily`. Deleting the file deletes the document.
-`daily.recordingsCount` counts manual recordings only (reports show it as
-the resting recordings); strips are not counted.
+Unsaved `manual` and `event` recordings are deleted 90 days after
+`createdAt` by `purgeRecordingsDaily`; unsaved `example` strips after 2 years
+(`DAILY_RETENTION_MS`, as their wear's report: a finding is kept with its
+evidence). Deleting the file deletes the document. `daily.recordingsCount`
+counts manual recordings only (reports show it as the resting recordings);
+strips are not counted.
 
 ### `events/{eventId}`
 
@@ -186,6 +193,35 @@ list when the alert functions land.
 | Field | Type | Writer | Notes |
 |---|---|---|---|
 | `stripId` | string? | server | the alert's strip, `recordings/{stripId}`. Written by whichever comes second: `onRecordingUploaded` when the alert is already there, or `alert_raise` when the strip came first. The first strip wins; it never changes after |
+
+### `aiReports/{sessionId}`
+
+The AI's report of one wear (task R3): the latest the phone sent. The AI's
+report is cumulative, so the latest holds everything before it. Server only:
+written by the callable `ai_report_save` after its checks; read by the
+patient and their linked caregivers. Once a `final` or `error` report is
+stored, the document never changes. TTL on `expireAt`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `sessionId` | string | the wear: 32 lowercase hex, made by the phone at each AI session's start. The document id |
+| `kind` | string | `periodic` (every 300 s of signal) \| `snapshot` (the app went to the background) \| `final` (the wear's end) \| `error` (the session failed) |
+| `atSec` | number | the report's position in the wear, in the session's seconds |
+| `startedAt` | timestamp | the wall time of the wear's first sample, as the phone knew it at this report. A time `t` of the report (session seconds) is `startedAt + t` |
+| `modelVersion` | string | the AI's version (`aiModelVersion`) |
+| `schemaVersion` | int | 1 |
+| `json` | string | `DecisionLayer.report()` as JSON text, at most 900,000 bytes (UTF-8). A string because Firestore cannot keep its arrays of arrays |
+| `sizeBytes` | int | the size of `json` in UTF-8 bytes |
+| `createdAt` | timestamp | the first save of this wear |
+| `updatedAt` | timestamp | the last change |
+| `expireAt` | timestamp | `startedAt` + 2 years (`DAILY_RETENTION_MS`, as `daily`) |
+
+A save replaces the stored report only when it is newer: a higher `atSec`,
+or the same `atSec` with another kind. A lower `atSec`, the same `atSec` and
+kind, or anything after a `final` or `error` changes nothing. The answer is
+always the stored `{kind, atSec}`. The AI's numbers do not replace the
+doctor's reading: the example strips (`recordings`, kind `example`) carry
+the ECG of each kind it counted.
 
 ### `hourly/{yyyyMMddHH}`
 

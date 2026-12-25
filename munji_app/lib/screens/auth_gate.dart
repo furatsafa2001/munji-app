@@ -11,6 +11,7 @@ import '../services/device_service.dart';
 import '../services/med_reminders.dart';
 import '../services/push_tokens.dart';
 import '../services/sos_service.dart';
+import '../services/report_uploader.dart';
 import '../services/strip_uploader.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/dnd_card.dart';
@@ -169,9 +170,11 @@ class _AuthGateState extends State<AuthGate> {
         if (isPatient) {
           AlertOutbox.instance.start(uid);
           StripUploader.instance.start(uid);
+          ReportUploader.instance.start(uid);
         } else {
           AlertOutbox.instance.stop();
           StripUploader.instance.stop();
+          ReportUploader.instance.stop();
         }
 
         // Screen-off monitoring, once there is a patch to monitor.

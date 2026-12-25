@@ -51,7 +51,7 @@ class _Files implements OutboxFiles {
 
   @override
   Future<void> saveStrip(String p, String id, AiStripOut s, DateTime wall,
-      {String? eventId}) async {
+      {String? eventId, String? sessionId}) async {
     strips++;
     kept.add(('strip', p, eventId, s.request.reason));
   }
