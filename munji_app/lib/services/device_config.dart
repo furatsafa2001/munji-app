@@ -128,6 +128,14 @@ class DeviceConfig {
   static const bool littleEndian = true;
   static const int sampleRateHz = 250;
 
+  /// The patch's own filter band, as printed on the recording PDF: the
+  /// MAX30003's digital high-pass at 0.5 Hz and its 40 Hz low-pass
+  /// (CNFG_ECG 0x405000). The app stores the samples as they arrive.
+  ///
+  /// When the firmware turns the digital high-pass off, this label and a
+  /// display filter for the PDF change together (a later task).
+  static const String filterBandLabel = '0.5-40 Hz';
+
   /// Samples are signed. Reading them unsigned turns the negative half of the
   /// waveform into very large positive numbers.
   static const bool signedSamples = true;
