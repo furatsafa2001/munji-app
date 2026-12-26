@@ -1,0 +1,18 @@
+{
+  "VF/VT": "emergent",
+  "VF": "emergent",
+  "VT": "emergent",
+  "WCT": "emergent",
+  "asystole": "emergent",
+  "profound_bradycardia": "emergent",
+  "sos": "emergent",
+  "pause": "urgent",
+  "sustained_bradycardia": "urgent",
+  "sustained_tachycardia": "urgent",
+  "AF/AFL": "urgent",
+  "fast_narrow": "urgent",
+  "check_patch": "tech",
+  "small_signal_persistent": "tech",
+  "monitoring_restart": "tech",
+  "monitoring_stopped": "tech"
+}

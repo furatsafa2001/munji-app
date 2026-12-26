@@ -6,12 +6,11 @@ const { db, storage, Timestamp, FieldValue, ECG_BUCKET } = require('./admin');
 const { validateRecording, RETENTION_DAYS } = require('./ecgFormat');
 const { dayKey, DAY_MS } = require('./riyadh');
 const { refreshRecordingsCount, DAILY_RETENTION_MS } = require('./summaries');
+const { EVENT_ID, text } = require('./checks');
 
 const PATH = /^patients\/([^/]+)\/recordings\/([A-Za-z0-9_-]{8,64})\.ecg$/;
 const ALREADY_EXISTS = 6;
 
-// The id the phone makes for an alert (alert contract, decision 6).
-const EVENT_ID = /^[0-9a-f]{32}$/;
 // An alert's code, AiAlertOut's: 'VF/VT', 'AF/AFL', 'WCT', 'NSVT'...
 const ALERT_KIND = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)?$/;
 const STRIP_TIERS = Object.freeze(['emergent', 'urgent']);
@@ -22,8 +21,7 @@ const SESSION_ID = /^[0-9a-f]{32}$/;
 const EXAMPLE_KINDS = Object.freeze(['PAC', 'PVC', 'couplet', 'triplet', 'NSVT', 'bigeminy', 'trigeminy']);
 
 // Logs carry ids and fixed reason codes only, never health data.
-
-const text = (v) => (typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v) ? v : null);
+// EVENT_ID and text() are in checks.js, shared with the alert functions.
 
 function cleanMeta(meta) {
   const hr = Number(meta.avgHr);

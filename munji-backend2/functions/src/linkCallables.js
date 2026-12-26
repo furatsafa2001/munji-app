@@ -41,4 +41,4 @@ const linkRevoke = onCall(async (request) => {
   return out;
 });
 
-module.exports = { linkCodeGenerate, linkCodeRedeem, linkRevoke };
+module.exports = { linkCodeGenerate, linkCodeRedeem, linkRevoke, callerUid };
