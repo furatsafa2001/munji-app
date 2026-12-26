@@ -25,6 +25,22 @@ Creates real accounts. Needs the rules, indexes and functions deployed to
 
 Output: `build/app/outputs/flutter-apk/app-release.apk`. Release builds always use the real project, never the emulator.
 
+## Build on your own iPhone
+
+The repo's bundle id is `co.munji.munjiApp` (the product's, the same as
+Firebase) and it has no Apple team. To sign on your own iPhone:
+
+1. `cp ios/Flutter/Local.xcconfig.example ios/Flutter/Local.xcconfig`
+2. In `Local.xcconfig`, put your Apple team id and a bundle id your account
+   can sign (for example `co.munji.munjiApp.dev`).
+3. Build as usual: `flutter run`, or Xcode.
+
+`Local.xcconfig` is never committed. Do not pick the team in Xcode's
+Signing tab: Xcode writes it back into `project.pbxproj`. With your own
+bundle id, sign-in and Firestore work (Firebase only logs a bundle id
+warning). Push notifications on iPhone need the paid team and the
+product's bundle id.
+
 ## Bench testing the patch
 
 Device screen, once connected: "Live readings" (القراءات المباشرة). Turn off with `DeviceConfig.showLiveReadings` before patient release.
