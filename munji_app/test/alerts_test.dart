@@ -17,10 +17,12 @@ import 'package:munji_app/alert_demo.dart';
 import 'package:munji_app/l10n/alert_strings.dart';
 import 'package:munji_app/l10n/sos_strings.dart';
 import 'package:munji_app/screens/caregiver_alerts_screen.dart';
+import 'package:munji_app/screens/history_screen.dart' show RecordingScreen;
 import 'package:munji_app/screens/patient_alert_screen.dart';
 import 'package:munji_app/screens/sos_screen.dart';
 import 'package:munji_app/services/alert_notifier.dart';
 import 'package:munji_app/services/alert_service.dart';
+import 'package:munji_app/services/history_data.dart';
 import 'package:munji_app/services/link_service.dart';
 import 'package:munji_app/services/med_reminders.dart';
 import 'package:munji_app/services/sos_service.dart';
@@ -775,6 +777,7 @@ void main() {
           events: FirestoreAlertEvents(db: db),
           call: dial,
           now: () => now,
+          history: HistoryRepository(db: db),
         ),
         ar: ar,
         scale: scale,
@@ -934,6 +937,72 @@ void main() {
     openAlert(_patient, 'tech');
     await settle(w);
     noButtons();
+  });
+
+  // ------------------------------------------------------------------ V7
+
+  final stripButton = find.text('تخطيط القلب وقت التنبيه');
+  final stripComing = find.text('التخطيط لسا ما وصل، بيطلع هنا أول ما يوصل');
+
+  testWidgets('V7 the alert has its ECG: the button opens it, read-only',
+      (w) async {
+    // Expected (before the first run): a VF/VT alert with stripId r1, and
+    // r1's document there: the button shows, the waiting line does not. A
+    // tap opens RecordingScreen for r1, read-only, with the patient's full
+    // name from the link, 'خالد محمد' (not the first name).
+    // Result: first run (26 Dec 2026) failed before its checks on the
+    // RecordingScreen: "A RenderFlex overflowed by 34 pixels on the right"
+    // in _Fact (history_screen.dart), at 360 px wide with the test font.
+    // _Fact now wraps its value onto 2 lines (softWrap, maxLines 2) and the
+    // card grows. Second run, still at 360 px: as expected.
+    await db.doc('users/$_patient/recordings/r1').set({
+      'kind': 'event',
+      'eventId': 'e1',
+      'startedAt': Timestamp.fromDate(now),
+      'durationSec': 60,
+      'storagePath': 'patients/$_patient/recordings/r1.ecg',
+      'resultCode': 'VF/VT',
+      'resultTier': 'emergent',
+      'saved': false,
+    });
+    await event('e1', 'VF/VT', more: {'stripId': 'r1'});
+    await open(w, 'e1');
+    expect(stripButton, findsOneWidget);
+    expect(stripComing, findsNothing);
+    await w.ensureVisible(stripButton);
+    await w.tap(stripButton);
+    await settle(w);
+    final screen = w.widget<RecordingScreen>(find.byType(RecordingScreen));
+    expect(screen.recording.id, 'r1');
+    expect(screen.readOnly, isTrue);
+    expect(screen.fullName, 'خالد محمد');
+  });
+
+  testWidgets('V7 a kind that keeps its ECG, not there yet; then it comes',
+      (w) async {
+    // Expected (before the first run): a VF/VT alert with no stripId: the
+    // waiting line shows, no button. When the server writes stripId on the
+    // alert, the screen changes by itself: the button, and no line.
+    // Result: as expected, first run (26 Dec 2026).
+    await event('e1', 'VF/VT');
+    await open(w, 'e1');
+    expect(stripComing, findsOneWidget);
+    expect(stripButton, findsNothing);
+    await db.doc('users/$_patient/events/e1').update({'stripId': 'r1'});
+    await settle(w);
+    expect(stripButton, findsOneWidget);
+    expect(stripComing, findsNothing);
+  });
+
+  testWidgets('V7 a kind that keeps no ECG: nothing about it', (w) async {
+    // Expected (before the first run): an AF/AFL alert (not in recordOn),
+    // no stripId: neither the button nor the waiting line.
+    // Result: as expected, first run (26 Dec 2026).
+    await event('e1', 'AF/AFL');
+    await open(w, 'e1');
+    expect(find.byType(AlertScreen), findsOneWidget);
+    expect(stripButton, findsNothing);
+    expect(stripComing, findsNothing);
   });
 
   testWidgets('T9 an hour and nobody took it', (w) async {

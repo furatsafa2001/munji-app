@@ -274,6 +274,13 @@ class AlertStrings {
       'That did not go through. Check your connection and try again.');
   String get retry => _('إعادة المحاولة', 'Try again');
 
+  /// The alert's ECG, for the caregiver.
+  String get stripButton => _('تخطيط القلب وقت التنبيه', 'ECG at the alert');
+  String get stripComing => _('التخطيط لسا ما وصل، بيطلع هنا أول ما يوصل',
+      'The ECG has not arrived yet. It will show here when it does.');
+  String get stripFailed =>
+      _('ما قدرنا نفتح التخطيط، حاول مرة ثانية', 'Could not open the ECG. Try again.');
+
   // -------------------------------------------------------- both
 
   String get dnd => _('لا تشغل وضع عدم الإزعاج، عشان توصلك تنبيهات منجي.',

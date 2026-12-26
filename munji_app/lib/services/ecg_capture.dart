@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'device_config.dart';
+import 'strip_file.dart';
 
 /// The .ecg file, byte for byte what the backend's ecgFormat.js expects.
 /// A change to either side is a format version bump.
@@ -215,32 +216,66 @@ class CaptureBuffer {
   }
 }
 
-/// A recording read back from its .ecg file.
+/// A recording read back from its .ecg file: a manual recording (format
+/// version 1) or an alert or example strip (version 2, [StripFile]).
 class EcgRecordingData {
-  const EcgRecordingData({
+  EcgRecordingData({
     required this.startedAt,
     required this.sampleRateHz,
     required this.uvPerLsb,
     required this.samples,
-  });
+    Int8List? flags,
+    this.complete = true,
+  }) : flags = flags ?? Int8List(0);
 
   final DateTime startedAt;
   final int sampleRateHz;
   final double uvPerLsb;
+
+  /// Raw counts. In a version 2 file, -32768 where a sample is missing:
+  /// read values through [mvAt], never from here.
   final Int16List samples;
+
+  /// One per sample in a version 2 file (StripFile's table: -1 lead not
+  /// reported, 0 leads on, 1 a lead off, 2 to 4 missing); empty for
+  /// version 1.
+  final Int8List flags;
+
+  /// Version 2: false when the wear ended before the strip's window did.
+  /// Always true for version 1.
+  final bool complete;
 
   Duration get duration =>
       Duration(milliseconds: samples.length * 1000 ~/ sampleRateHz);
 
-  double mvAt(int i) => samples[i] * uvPerLsb / 1000;
+  /// No value at [i]: the signal did not reach the phone. Only a version 2
+  /// file has missing samples; in version 1 every count is a value.
+  bool isMissing(int i) => flags.isNotEmpty && flags[i] >= 2;
+
+  /// A lead was off at [i] (the sample is there but not to be trusted).
+  bool isLeadOff(int i) => flags.isNotEmpty && flags[i] == 1;
+
+  /// Whether any sample is missing or has a lead off.
+  bool get hasGapsOrLeadOff {
+    for (final f in flags) {
+      if (f >= 1) return true;
+    }
+    return false;
+  }
+
+  /// The sample in mV, or NaN where it is missing.
+  double mvAt(int i) => isMissing(i) ? double.nan : samples[i] * uvPerLsb / 1000;
 
   /// Parses bytes written by [EcgFile.build] (or the backend's
-  /// buildRecording). Returns null for anything that is not a valid file.
+  /// buildRecording), version 1, or by [StripFile.write], version 2.
+  /// Returns null for anything that is not a valid file.
   static EcgRecordingData? parse(Uint8List bytes) {
     if (bytes.length < EcgFile.headerBytes) return null;
     final d = ByteData.sublistView(bytes);
     if (String.fromCharCodes(bytes.sublist(0, 4)) != 'MUNJ') return null;
-    if (d.getUint16(4, Endian.little) != EcgFile.version) return null;
+    final version = d.getUint16(4, Endian.little);
+    if (version == StripFile.version) return _parseStrip(bytes, d);
+    if (version != EcgFile.version) return null;
     final rate = d.getUint16(6, Endian.little);
     final scale = d.getFloat32(8, Endian.little);
     final count = d.getUint32(12, Endian.little);
@@ -255,6 +290,39 @@ class EcgRecordingData {
       sampleRateHz: rate,
       uvPerLsb: scale,
       samples: samples,
+    );
+  }
+
+  /// Version 2, with the checks ecgFormat.js validateStrip makes on the
+  /// content: the exact size for its count, a known flag on every sample,
+  /// and -32768 exactly where the flag says missing.
+  static EcgRecordingData? _parseStrip(Uint8List bytes, ByteData d) {
+    final rate = d.getUint16(6, Endian.little);
+    final scale = d.getFloat32(8, Endian.little);
+    final count = d.getUint32(12, Endian.little);
+    final startMs = d.getInt64(16, Endian.little);
+    final completeByte = d.getUint8(24);
+    if (rate == 0 || count < 1 || count > StripFile.maxSamples) return null;
+    if (bytes.length != StripFile.headerBytes + count * 3) return null;
+    if (completeByte > 1) return null;
+    final samples = Int16List(count);
+    final flags = Int8List(count);
+    final flagsAt = StripFile.headerBytes + count * 2;
+    for (var i = 0; i < count; i++) {
+      final s = d.getInt16(StripFile.headerBytes + i * 2, Endian.little);
+      final f = d.getInt8(flagsAt + i);
+      if (f < -1 || f > 4) return null;
+      if ((s == StripFile.missingSample) != (f >= 2)) return null;
+      samples[i] = s;
+      flags[i] = f;
+    }
+    return EcgRecordingData(
+      startedAt: DateTime.fromMillisecondsSinceEpoch(startMs, isUtc: true),
+      sampleRateHz: rate,
+      uvPerLsb: scale,
+      samples: samples,
+      flags: flags,
+      complete: completeByte == 1,
     );
   }
 }

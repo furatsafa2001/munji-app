@@ -5,7 +5,8 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'ecg_capture.dart';
 import 'report_data.dart';
 
-/// One saved 30-second recording, as `onRecordingUploaded` wrote it.
+/// One saved recording (a manual 30 s one, or an alert or example strip),
+/// as `onRecordingUploaded` wrote it.
 class Recording {
   const Recording({
     required this.id,
@@ -17,6 +18,13 @@ class Recording {
     required this.saved,
     required this.kind,
     required this.deviceSerial,
+    this.eventId,
+    this.sessionId,
+    this.exampleKind,
+    this.resultCode,
+    this.resultTier,
+    this.complete = true,
+    this.missingSamples = 0,
   });
 
   factory Recording.fromDoc(String id, Map<String, dynamic> d) => Recording(
@@ -29,6 +37,13 @@ class Recording {
         saved: d['saved'] == true,
         kind: (d['kind'] as String?) ?? 'manual',
         deviceSerial: d['deviceSerial'] as String?,
+        eventId: d['eventId'] as String?,
+        sessionId: d['sessionId'] as String?,
+        exampleKind: d['exampleKind'] as String?,
+        resultCode: d['resultCode'] as String?,
+        resultTier: d['resultTier'] as String?,
+        complete: d['complete'] != false,
+        missingSamples: (d['missingSamples'] as num?)?.toInt() ?? 0,
       );
 
   final String id;
@@ -44,9 +59,30 @@ class Recording {
   /// Kept past the 90-day retention.
   final bool saved;
 
-  /// 'manual' (the patient pressed record) or 'event' (month 3, alerts).
+  /// 'manual' (the patient pressed record), 'event' (the ECG around an
+  /// alert) or 'example' (the ECG of one kind of ectopy the AI found in a
+  /// wear, for the doctor's report).
   final String kind;
   final String? deviceSerial;
+
+  /// An alert strip's alert (users/{uid}/events/{eventId}).
+  final String? eventId;
+
+  /// An example strip's wear, and what it is an example of ('PVC', ...).
+  final String? sessionId;
+  final String? exampleKind;
+
+  /// An alert strip's alert kind ('VF/VT', ...) and tier, as the server
+  /// wrote them from the upload's metadata. Null when it had none.
+  final String? resultCode;
+  final String? resultTier;
+
+  /// A strip's: false when the wear ended inside its window. True for a
+  /// manual recording.
+  final bool complete;
+
+  /// A strip's samples with no signal. 0 for a manual recording.
+  final int missingSamples;
 }
 
 /// Reads and manages the patient's recordings.
@@ -57,14 +93,20 @@ class Recording {
 class HistoryRepository {
   HistoryRepository({FirebaseFirestore? db, FirebaseStorage? storage, FirebaseAuth? auth})
       : _db = db ?? FirebaseFirestore.instance,
-        _storage = storage ?? FirebaseStorage.instance,
-        _auth = auth ?? FirebaseAuth.instance;
+        _storageOrNull = storage,
+        _authOrNull = auth;
 
   final FirebaseFirestore _db;
-  final FirebaseStorage _storage;
-  final FirebaseAuth _auth;
 
-  /// A file is 15 KB; anything near this cap is not one of ours.
+  // Looked up when first used, so a test can read documents with a fake
+  // Firestore alone.
+  final FirebaseStorage? _storageOrNull;
+  final FirebaseAuth? _authOrNull;
+  FirebaseStorage get _storage => _storageOrNull ?? FirebaseStorage.instance;
+  FirebaseAuth get _auth => _authOrNull ?? FirebaseAuth.instance;
+
+  /// A manual recording is 15 KB and a strip at most 45 KB; anything near
+  /// this cap is not one of ours.
   static const _maxBytes = 64 * 1024;
 
   String get _uid => _auth.currentUser!.uid;
@@ -72,13 +114,45 @@ class HistoryRepository {
   CollectionReference<Map<String, dynamic>> _col(String uid) =>
       _db.collection('users').doc(uid).collection('recordings');
 
-  /// Newest first, within [period].
+  /// Newest first, within [period]: manual recordings and alert strips.
+  /// Example strips belong to the doctor's report, not to the history.
   Stream<List<Recording>> watch(ReportPeriod period, {String? uid}) => _col(uid ?? _uid)
       .where('startedAt', isGreaterThanOrEqualTo: Timestamp.fromDate(period.startInstant))
       .where('startedAt', isLessThan: Timestamp.fromDate(period.endInstant))
       .orderBy('startedAt', descending: true)
       .snapshots()
-      .map((s) => s.docs.map((d) => Recording.fromDoc(d.id, d.data())).toList());
+      .map((s) => withoutExamples(s.docs.map((d) => Recording.fromDoc(d.id, d.data()))));
+
+  /// Every recording but the example strips, in the same order.
+  static List<Recording> withoutExamples(Iterable<Recording> list) =>
+      [for (final r in list) if (r.kind != 'example') r];
+
+  /// How many of the newest recordings [latestManual] looks through for its
+  /// manual ones. Filtered here rather than in the query, which would need
+  /// a new index on the server.
+  static const manualLookBack = 50;
+
+  /// The latest [limit] manual recordings, for the Monitor tab (the capture
+  /// screen): no alert or example strips. Looks at the newest
+  /// [manualLookBack] recordings of any kind.
+  Stream<List<Recording>> latestManual({int limit = 3, String? uid}) =>
+      latest(limit: manualLookBack, uid: uid)
+          .map((l) => [for (final r in l) if (r.kind == 'manual') r].take(limit).toList());
+
+  /// A linked patient's latest 10 recordings, for the caregiver's patient
+  /// screen ("last recording", and the HRV of the newest manual one):
+  /// manual recordings and alert strips, as in the history, no example
+  /// strips.
+  Stream<List<Recording>> latestForCaregiver(String patientId) =>
+      latest(limit: 10, uid: patientId).map(withoutExamples);
+
+  /// One recording by its id, or null when there is none (an alert's
+  /// strip, opened from the alert).
+  Future<Recording?> one(String id, {String? uid}) async {
+    final d = await _col(uid ?? _uid).doc(id).get();
+    final data = d.data();
+    return data == null ? null : Recording.fromDoc(d.id, data);
+  }
 
   /// The latest few, for the Monitor tab, or for a linked patient when
   /// [uid] is given (the rules let a linked caregiver read them).

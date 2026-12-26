@@ -4,13 +4,16 @@ import 'package:flutter/material.dart';
 
 import '../l10n/alert_strings.dart';
 import '../l10n/sos_strings.dart';
+import '../ai/decision_layer.dart' show recordOn;
 import '../services/alert_service.dart';
+import '../services/history_data.dart';
 import '../services/link_service.dart';
 import '../services/sos_call.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/munji_buttons.dart';
 import '../widgets/munji_widgets.dart';
 import '../widgets/vitals.dart' show DetailHeader;
+import 'history_screen.dart' show RecordingScreen;
 import 'sos_screen.dart' show AmbulanceButton;
 
 Color _color(AlertTier tier) => switch (tier) {
@@ -52,6 +55,7 @@ class CaregiverAlertsScreen extends StatefulWidget {
     required this.events,
     this.call = callAmbulance,
     this.now = DateTime.now,
+    this.history,
   });
 
   final bool isArabic;
@@ -64,6 +68,9 @@ class CaregiverAlertsScreen extends StatefulWidget {
   final AlertEvents events;
   final Future<bool> Function() call;
   final DateTime Function() now;
+
+  /// Reads an alert's ECG; HistoryRepository() when null.
+  final HistoryRepository? history;
 
   @override
   State<CaregiverAlertsScreen> createState() => _CaregiverAlertsScreenState();
@@ -164,6 +171,15 @@ class _CaregiverAlertsScreenState extends State<CaregiverAlertsScreen> {
     return '';
   }
 
+  /// The patient's full name from the link, as CaregiverPatientScreen
+  /// shows it: for the alert's ECG and its PDF.
+  String _fullName(String patientId) {
+    for (final l in _links ?? const <CareLink>[]) {
+      if (l.patientId == patientId && l.patientName.isNotEmpty) return l.patientName;
+    }
+    return widget.isArabic ? 'المريض' : 'Patient';
+  }
+
   void _openAsked() {
     final ref = alertToOpen.value;
     if (ref == null || _links == null) return;
@@ -183,9 +199,11 @@ class _CaregiverAlertsScreenState extends State<CaregiverAlertsScreen> {
           patientId: patientId,
           eventId: eventId,
           firstName: _name(patientId),
+          fullName: _fullName(patientId),
           events: widget.events,
           call: widget.call,
           now: widget.now,
+          history: widget.history,
         ),
       ));
 
@@ -337,8 +355,10 @@ class AlertScreen extends StatefulWidget {
     required this.eventId,
     required this.firstName,
     required this.events,
+    this.fullName = '',
     this.call = callAmbulance,
     this.now = DateTime.now,
+    this.history,
   });
 
   final bool isArabic;
@@ -347,8 +367,14 @@ class AlertScreen extends StatefulWidget {
   final String eventId;
   final String firstName;
   final AlertEvents events;
+
+  /// The patient's full name from the link, for the alert's ECG.
+  final String fullName;
   final Future<bool> Function() call;
   final DateTime Function() now;
+
+  /// Reads the alert's ECG; HistoryRepository() when null.
+  final HistoryRepository? history;
 
   @override
   State<AlertScreen> createState() => _AlertScreenState();
@@ -363,6 +389,9 @@ class _AlertScreenState extends State<AlertScreen> {
   /// What the functions answered; the document follows a moment later.
   AlertReply? _ackReply, _ambulanceReply;
   bool _busy = false, _actionFailed = false, _callFailed = false;
+
+  late final HistoryRepository _history = widget.history ?? HistoryRepository();
+  bool _openingStrip = false, _stripFailed = false;
 
   AlertStrings get t => AlertStrings(widget.isArabic);
 
@@ -415,6 +444,63 @@ class _AlertScreenState extends State<AlertScreen> {
   void _ambulance(bool called) =>
       _do(() async => _ambulanceReply = await AlertActions.instance
           .ambulance(widget.patientId, widget.eventId, called: called));
+
+  /// Opens the alert's ECG, read-only: the caregiver can look and share,
+  /// never keep or delete.
+  Future<void> _openStrip(String stripId) async {
+    if (_openingStrip) return; // two quick taps open it once
+    setState(() {
+      _openingStrip = true;
+      _stripFailed = false;
+    });
+    Recording? r;
+    try {
+      r = await _history.one(stripId, uid: widget.patientId);
+    } catch (e) {
+      debugPrint('[alert] strip: ${e.runtimeType}');
+    }
+    if (!mounted) return;
+    setState(() {
+      _openingStrip = false;
+      _stripFailed = r == null;
+    });
+    final rec = r;
+    if (rec == null) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => RecordingScreen(
+        recording: rec,
+        isArabic: widget.isArabic,
+        fullName: widget.fullName,
+        repository: _history,
+        readOnly: true,
+      ),
+    ));
+  }
+
+  /// The alert's ECG: a button once it is there; a line while it is on
+  /// its way, for a kind that keeps one; nothing for a kind that keeps none.
+  List<Widget> _strip(AlertEvent e) {
+    final id = e.stripId;
+    const gap = SizedBox(height: MunjiSpace.lg);
+    if (id != null) {
+      return [
+        gap,
+        OutlinedButton.icon(
+          onPressed: _openingStrip ? null : () => _openStrip(id),
+          style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+          icon: _openingStrip
+              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.monitor_heart_outlined),
+          label: Text(t.stripButton, style: MunjiText.h3.copyWith(color: MunjiColors.blue)),
+        ),
+        if (_stripFailed) ...[const SizedBox(height: MunjiSpace.sm), MunjiError(t.stripFailed)],
+      ];
+    }
+    if (recordOn.contains(e.kind)) {
+      return [gap, Text(t.stripComing, style: MunjiText.body)];
+    }
+    return const [];
+  }
 
   Future<void> _call() async {
     final ok = await widget.call();
@@ -489,12 +575,13 @@ class _AlertScreenState extends State<AlertScreen> {
       liveRegion: true,
       child: Text(_status(e, t, widget.uid, now), style: MunjiText.h3),
     );
-    if (e.isPatientOk) return [head, gap, status];
+    if (e.isPatientOk) return [head, ..._strip(e), gap, status];
 
     final tookIt = _ackReply?.ack?.by;
     final ambulance = e.ambulance;
     return [
       head,
+      ..._strip(e),
       gap,
       status,
       if (ack != null && tookIt != null && tookIt != widget.uid)
