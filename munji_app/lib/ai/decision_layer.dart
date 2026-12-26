@@ -282,6 +282,13 @@ class DecisionLayer {
 
   /// Each open rate episode's level sent so far.
   final Map<String, String> _rateLevel = {};
+
+  /// _rate_sent: each open rate episode's last alert sent, (t, kind). An
+  /// escalation names it (evidence replaces {t, kind}; task 9, the team's
+  /// decision of 26 December 2026): one event, the earlier alert closed as
+  /// escalated. An alert held back was not sent and is never named; a new
+  /// episode starts with nothing sent.
+  final Map<String, (double, String)> _rateSent = {};
   final Map<String, Map<String, int>> _rateReportWindows = {};
   int _noDataWindows = 0;
   int _leadOffWindows = 0;
@@ -781,6 +788,7 @@ class DecisionLayer {
       final started = ep.step(alerting);
       if (!ep.active) {
         _rateLevel.remove(family);
+        _rateSent.remove(family); // a new episode starts with nothing sent
         continue;
       }
       final level = _rateLevel[family];
@@ -803,6 +811,11 @@ class DecisionLayer {
       }
       final ev = <String, Object?>{'value': sent.value, 'notify': sent.notify};
       if (delay != null) ev['delay_s'] = delay;
+      final prev = _rateSent[family];
+      if (escalated && prev != null) {
+        ev['replaces'] = {'t': prev.$1, 'kind': prev.$2};
+      }
+      _rateSent[family] = (t, sent.kind);
       out.add(Alert(t, sent.kind, severity, 'rate', sent.detail, ev));
     }
     return out;
@@ -861,13 +874,34 @@ class DecisionLayer {
     if (_asystoleTold()) return [];
     final f = late.firstWhere((f) => f.kind == 'asystole');
     _asysToldT = t;
-    return [
-      Alert(t, f.kind, notifySeverity[f.notify]!, 'rate', f.detail, {
-        'value': f.value,
-        'notify': f.notify,
-        'delay_s': 0.0,
-      }),
-    ];
+    final ev = <String, Object?>{
+      'value': f.value,
+      'notify': f.notify,
+      'delay_s': 0.0,
+    };
+    final prev = _absenceSentOpen();
+    if (prev != null) ev['replaces'] = {'t': prev.$1, 'kind': prev.$2};
+    // An asystole is the top of its family: nothing escalates past it, so it
+    // is not kept in _rateSent.
+    return [Alert(t, f.kind, notifySeverity[f.notify]!, 'rate', f.detail, ev)];
+  }
+
+  /// _absence_sent_open: (t, kind) of the alert the absence episode sent, if
+  /// that episode is sure to be still open; else null. Sure: run on from the
+  /// decided windows over the waiting ones with each waiting pause counted as
+  /// no finding (as _asystoleTold), the case in which the episode is likeliest
+  /// to end, it stays open. When it is not sure, the asystole names nothing:
+  /// the phone keeps both alerts (task 9: only the decision layer says that
+  /// two alerts are one event, and only when it knows).
+  (double, String)? _absenceSentOpen() {
+    final prev = _rateSent['absence'];
+    final sim = _rateEpisode('absence').copy();
+    if (prev == null || !sim.active) return null;
+    for (final w in _waiting) {
+      sim.step(w.asystole);
+      if (!sim.active) return null;
+    }
+    return prev;
   }
 
   /// _asystole_told: the absence episode is open, with asystole told,
