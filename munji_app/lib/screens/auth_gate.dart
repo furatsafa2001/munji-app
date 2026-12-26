@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../services/account_service.dart';
 import '../services/alert_outbox.dart';
+import '../services/alert_push.dart';
 import '../services/background_monitor.dart';
 import '../services/device_service.dart';
 import '../services/med_reminders.dart';
@@ -164,6 +165,14 @@ class _AuthGateState extends State<AuthGate> {
         // This phone's push token on the profile, for patient and caregiver
         // alike. Once per user per run; a failure is tried on next launch.
         PushTokens.instance.start(uid);
+
+        // A caregiver's phone opens a patient's alert from its push, and
+        // shows the push itself while the app is open. Once per run.
+        if (isPatient) {
+          AlertPush.instance.stop();
+        } else {
+          unawaited(AlertPush.instance.start(isArabic: isArabic));
+        }
 
         // The AI's alerts are kept and sent for this patient. Before the AI
         // starts, so that its first alert already has its patient.

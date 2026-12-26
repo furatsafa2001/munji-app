@@ -184,15 +184,62 @@ strips are not counted.
 
 ### `events/{eventId}`
 
-Server only. Structure ready, used in month 3: `type`, `tier`
-(`warn`/`crit`/`tech`), `source` (`rule`/`model`), `startedAt`, `endedAt`,
-`hrAtEvent`, `modelVersion`, `recordingId`, `outcome { alertSentAt, ackAt,
-ackBy, escalatedAt }`. The alert contract of 23 December 2026 replaces this
-list when the alert functions land.
+One alert: the AI's, or the patient's SOS button. Server only: the apps
+read it, and every change goes through a callable (`src/alerts.js`):
+`alert_raise` (patient), `alert_patient_answer` (patient), `alert_ack` and
+`alert_ambulance` (a caregiver in `patient.caregiverIds`). The id is the
+phone's, 32 lowercase hex, so a repeated `alert_raise` is the same alert:
+it answers with the state and changes nothing. Every field is written on
+creation, `null` when not set yet, except the two the timers add
+(`ambulanceAskedAt`, `reminderAt`). All four answer
+`{status, closeReason, ack, ambulance}`, the `at` in `ack` and `ambulance`
+in milliseconds.
 
 | Field | Type | Writer | Notes |
 |---|---|---|---|
-| `stripId` | string? | server | the alert's strip, `recordings/{stripId}`. Written by whichever comes second: `onRecordingUploaded` when the alert is already there, or `alert_raise` when the strip came first. The first strip wins; it never changes after |
+| `kind` | string | server, from the phone | `AiAlertOut`'s code (`VF/VT`, `AF/AFL`, `check_patch`...) or `sos`. Must be in `functions/src/alertKinds.json` (the app's `alertKinds` without `poor_signal` and `small_signal`, which stay on the patient's phone) |
+| `tier` | string | server | `emergent` \| `urgent` \| `tech`, from `alertKinds.json`; the phone's `tier` is ignored (logged when it differs) |
+| `flow` | string | server | `now` \| `ask_patient_first`, from the request's `caregiver`. Only an urgent alert can ask first; emergent and tech are always `now`, and an urgent one with no or an unknown value is `now` |
+| `source` | string | server | `sos` for the SOS, `ai` for every other kind |
+| `detectedAt` | timestamp | phone | from the request's milliseconds. More than an hour before the server's clock: refused (`failed-precondition`), nothing written. Checked on creation only |
+| `createdAt` | timestamp | server | |
+| `hrAtEvent` | number? | phone | 20–300, else null |
+| `modelVersion` | string? | phone | `ai` only, same check as the recordings' (`checks.js`). Missing or not of that shape: null, and the alert is kept. `sos`: null |
+| `status` | string | server | first: emergent and urgent `now` → `sent`; urgent `ask_patient_first` → `asking_patient`; tech → `notified` (closed from the start). Then `asking_patient` → `patient_ok` or `sent`; `sent` (or `asking_patient`) → `acknowledged` → `closed` |
+| `patient` | map? | server | `{askedAt, answer: 'ok' \| 'symptoms' \| null, answeredAt}`, while or after asking. `alert_patient_answer` is taken only in `asking_patient`; later it answers with the state |
+| `sentAt` | timestamp? | server | when it went to the caregivers: on creation (`sent`), or on the answer `symptoms` |
+| `ack` | map? | server | `{by, byName, at}`: the first caregiver who took it (a transaction; the others are answered with it). `byName` is the first name only. Taken in `sent` or `asking_patient` |
+| `ambulance` | map? | server | `{answer: 'yes' \| 'no', by, byName, at}`: the first answer, never changed. Not taken on a closed alert |
+| `sends` | map | server | `{count, lastAt, sms}`, `{0, null, 0}` on creation. `count`: the resends that went out (12 at most), `lastAt` the last one. `sms` stays 0 while the SMS is off (`alertPush.js`, `SMS_ON`) |
+| `ambulanceAskedAt` | timestamp | server | absent until `alertAmbulanceCheck` asked the caregivers about the ambulance; marks that it was asked, once |
+| `reminderAt` | timestamp | server | absent until `alertAmbulanceRemind` sent the 997 reminder; marks that it went, once |
+| `stripId` | string? | server | the alert's strip, `recordings/{stripId}`. Written by whichever comes second: `onRecordingUploaded` when the alert is already there, or `alert_raise` when the strip came first (the oldest strip with the same `eventId`). The first strip wins; it never changes after |
+| `closedAt` | timestamp? | server | |
+| `closeReason` | string? | server | `patient_ok`; `handled` (acknowledged and the ambulance answer `yes`, in either order); `timeout` (an hour out, `alertClose`) |
+
+Closed: `notified`, `patient_ok` or `closed`, as `isClosed` in the app.
+
+**Timers** (`src/alertFlow.js`, Cloud Tasks in `me-central1`). Added after
+the change that calls for them, each with a fixed id (a hash of the
+patient, the alert, the timer and the resend's number), so a repeat adds
+nothing. Each reads the alert in a transaction and acts only if its state
+still calls for it. A tech alert, or a closed one, gets none.
+
+| When | Task function | Does |
+|---|---|---|
+| `asking_patient` | `alertPatientTimeout`, `askedAt` + 30 s | still asking: `sent`, `sentAt`, then the timers below |
+| out to the caregivers (`sent`, or taken while asking) | `alertAmbulanceCheck`, + 1 min | no ambulance answer yet: `ambulanceAskedAt`, push `ambulance_ask` |
+| | `alertAmbulanceRemind`, + 2 min | `ambulance` null or `no`: `reminderAt`, push `ambulance_remind` (the 997 reminder) |
+| | `alertResend` n = 1…12, + n × 5 min | not taken and `sends.count` < n: `sends.count` + 1, `sends.lastAt`, push `resend` |
+| | `alertClose`, + 1 h 10 s | still open: `closed`, `timeout`, `closedAt` |
+
+**Pushes** (`src/alertPush.js`): FCM to the `fcmTokens` of every caregiver
+in `patient.caregiverIds`, in each one's `locale`, with the patient's
+first name only and the alert's time in Riyadh. `alert` (first `sent`),
+`resend`, `patient_ok`, `ambulance_ask`, `ambulance_remind`, `tech`. Data:
+`{type: 'munji_alert', notice, patientId, eventId, kind, tier}`. Android
+channel `munji_alerts`. A token FCM says is dead is removed from its
+owner's `fcmTokens`.
 
 ### `aiReports/{sessionId}`
 

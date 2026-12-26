@@ -60,19 +60,14 @@ and account deletion work from one path (full field list in
 | `users/{uid}/recordings/{id}` | ECG capture metadata (manual recordings and alert strips); the file is in Storage |
 | `users/{uid}/hourly/{yyyyMMddHH}` | hourly summary written by the phone |
 | `users/{uid}/daily/{yyyyMMdd}` | daily summary built by a function |
+| `users/{uid}/events/{eventId}` | one alert (the AI's or the SOS), changed only by the alert functions |
 | `linkCodes` | 6-digit pairing code, server-only |
 | `linkAttempts` | redemption rate limit, server-only |
 | `careLinks` | patient ↔ caregiver relationship |
 | `medAlarms/{patientUid}_{medKey}` | medicine reminders, set by the patient or a linked caregiver |
 | `auditLog` | append-only trail |
 
-Schema known, not built yet:
-
-| Path | Blocked on |
-|---|---|
-| `users/{uid}/events` | on-phone inference and the alert layer (month 3) |
-
-**Their deny-rules ship now anyway.** A collection with no rule is writable
+**Deny-rules ship before a collection is built.** A collection with no rule is writable
 by anyone the moment it's created. Deny first, open later — it costs nothing
 today and closes a hole you'd never think to look for.
 
@@ -99,6 +94,20 @@ today and closes a hole you'd never think to look for.
 | `linkCodeRedeem` | callable | caregiver redeems it; 5 wrong codes per 15 minutes per caregiver |
 | `linkRevoke` | callable | either side ends a link |
 | `accountDelete` | callable | the user deletes their account, links, data and files |
+| `alert_raise` | callable | the patient's phone raises an alert (AI or SOS); the same id twice is the same alert; links a strip that came first |
+| `alert_patient_answer` | callable | the patient answers `ok` or `symptoms`, only while asked |
+| `alert_ack` | callable | a linked caregiver takes the alert; the first one wins |
+| `alert_ambulance` | callable | a linked caregiver answers `yes` or `no`; closes the alert when it was taken and `yes` |
+| `alertPatientTimeout` | Cloud Tasks | 30 s and the patient did not answer: out to the caregivers |
+| `alertAmbulanceCheck` | Cloud Tasks | a minute out: push "did you call the ambulance?" |
+| `alertAmbulanceRemind` | Cloud Tasks | two minutes out, no `yes`: the 997 reminder, as a push (the SMS is off) |
+| `alertResend` | Cloud Tasks | every 5 minutes while nobody took it, 12 at most |
+| `alertClose` | Cloud Tasks | an hour out and still open: closed, `timeout` |
+
+The alerts' pushes go to the linked caregivers' phones (`fcmTokens`), on
+the Android channel `munji_alerts`. The task functions are camelCase: each
+one's Cloud Tasks queue takes the function's name, and a queue name may not
+hold an underscore. The first deploy enables the Cloud Tasks API.
 
 All run in `me-central1` (Doha). The bucket name comes from `functions/.env`
 (`ECG_BUCKET`), and the app must use the same bucket.
@@ -108,6 +117,7 @@ npm --prefix functions install
 npm run test:functions     # unit tests, no emulator needed
 npm run test:links         # linking against the Firestore emulator
 npm run test:recordings    # the recording trigger against the Firestore and Storage emulators
+npm run test:alerts        # the alert functions, timers and pushes against the Firestore emulator
 npm run emu                # now also starts functions + storage
 npm run seed               # uploads a sample recording; the trigger validates it
 ```

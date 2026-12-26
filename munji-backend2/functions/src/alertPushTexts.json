@@ -1,0 +1,46 @@
+{
+  "kinds": {
+    "VF/VT": { "ar": "نبض خطير يهدد الحياة", "en": "Life-threatening heartbeat" },
+    "VF": { "ar": "نبض خطير يهدد الحياة", "en": "Life-threatening heartbeat" },
+    "VT": { "ar": "نبض خطير يهدد الحياة", "en": "Life-threatening heartbeat" },
+    "WCT": { "ar": "نبض سريع وخطير", "en": "Fast, dangerous heartbeat" },
+    "asystole": { "ar": "ما انرصد نبض لعدة ثواني", "en": "No heartbeat detected for several seconds" },
+    "profound_bradycardia": { "ar": "نبض بطيء جدًا", "en": "Very slow heartbeat" },
+    "sos": { "ar": "ضغط زر الطوارئ", "en": "Emergency button pressed" },
+    "pause": { "ar": "توقف قصير في النبض", "en": "Short pause in heartbeat" },
+    "sustained_bradycardia": { "ar": "نبض بطيء", "en": "Slow heartbeat" },
+    "sustained_tachycardia": { "ar": "نبض سريع", "en": "Fast heartbeat" },
+    "AF/AFL": { "ar": "نبض غير منتظم", "en": "Irregular heartbeat" },
+    "fast_narrow": { "ar": "نبض سريع مفاجئ", "en": "Sudden fast heartbeat" },
+    "check_patch": { "ar": "لاصقة {name} تحتاج تتأكد منها", "en": "Check {name}'s patch" },
+    "small_signal_persistent": { "ar": "لاصقة {name} تحتاج تتأكد منها", "en": "Check {name}'s patch" },
+    "monitoring_restart": { "ar": "مراقبة {name} وقفت لحظة وبترجع", "en": "{name}'s monitoring paused, restarting" },
+    "monitoring_stopped": { "ar": "مراقبة {name} وقفت، خله يفتح التطبيق", "en": "{name}'s monitoring stopped, ask them to open the app" }
+  },
+  "notices": {
+    "alert": {
+      "emergent": { "ar": ["تنبيه طارئ: {name}", "{kind}، {when}"], "en": ["Emergency alert: {name}", "{kind}, {when}"] },
+      "urgent": { "ar": ["تنبيه: {name}", "{kind}، {when}"], "en": ["Alert: {name}", "{kind}, {when}"] }
+    },
+    "resend": {
+      "emergent": { "ar": ["تنبيه طارئ: {name}", "{kind}، {when}. ما استلمه أحد للحين"], "en": ["Emergency alert: {name}", "{kind}, {when}. Nobody has taken it yet"] },
+      "urgent": { "ar": ["تنبيه: {name}", "{kind}، {when}. ما استلمه أحد للحين"], "en": ["Alert: {name}", "{kind}, {when}. Nobody has taken it yet"] }
+    },
+    "patient_ok": { "ar": ["{name} يقول إنه بخير", "القراءات مو مثالية {when}. تطمن عليه."], "en": ["{name} says they are fine", "The readings were not ideal {when}. Check on them."] },
+    "ambulance_ask": { "ar": ["هل اتصلت بالإسعاف؟", "تنبيه {name}، {when}"], "en": ["Did you call the ambulance?", "{name}'s alert, {when}"] },
+    "ambulance_remind": { "ar": ["تذكير: الإسعاف 997", "لو ما أحد اتصل بالإسعاف لـ {name}، اتصل على 997. التنبيه كان {when}."], "en": ["Reminder: ambulance 997", "If nobody has called an ambulance for {name}, call 997. The alert came {when}."] },
+    "tech": { "ar": ["منجي", "{kind}، {when}"], "en": ["Munji", "{kind}, {when}"] }
+  },
+  "patient": { "ar": "المريض", "en": "the patient" },
+  "when": {
+    "today": { "ar": "الساعة {time}", "en": "at {time}" },
+    "yesterday": { "ar": "أمس الساعة {time}", "en": "yesterday at {time}" },
+    "other": { "ar": "يوم {date} الساعة {time}", "en": "on {date} at {time}" },
+    "am": { "ar": "ص", "en": "AM" },
+    "pm": { "ar": "م", "en": "PM" },
+    "months": {
+      "ar": ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"],
+      "en": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    }
+  }
+}

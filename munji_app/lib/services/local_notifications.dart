@@ -13,6 +13,11 @@ class LocalNotifications {
   /// running. Medicine reminders have none.
   static void Function(String payload)? onPressed;
 
+  /// Asked first: a caregiver's push of a patient's alert, shown by the app
+  /// while it was open (alert_push.dart). True when it was one, and then
+  /// [onPressed] is not called.
+  static bool Function(String payload)? onPushPressed;
+
   static Future<void>? _ready;
 
   static Future<void> prepare() => _ready ??= _start().catchError((Object e) {
@@ -32,7 +37,9 @@ class LocalNotifications {
         ),
         onDidReceiveNotificationResponse: (r) {
           final payload = r.payload;
-          if (payload != null && payload.isNotEmpty) onPressed?.call(payload);
+          if (payload == null || payload.isEmpty) return;
+          if (onPushPressed?.call(payload) ?? false) return;
+          onPressed?.call(payload);
         },
       );
 
