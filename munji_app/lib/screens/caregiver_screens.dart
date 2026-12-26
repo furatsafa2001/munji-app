@@ -791,7 +791,7 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
   // the last few: the newest for "last recording", and the newest with an
   // HRV value for the HRV number
   late final Stream<List<Recording>> _lastRecording =
-      HistoryRepository().latest(limit: 10, uid: widget.link.patientId);
+      HistoryRepository().latestForCaregiver(widget.link.patientId);
 
   bool get ar => widget.isArabic;
 

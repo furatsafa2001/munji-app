@@ -125,6 +125,7 @@ class AlertEvent {
     this.closeReason,
     this.ack,
     this.ambulance,
+    this.stripId,
   });
 
   factory AlertEvent.fromMap(
@@ -145,6 +146,7 @@ class AlertEvent {
       closeReason: m['closeReason'] as String?,
       ack: AlertAck.parse(m['ack']),
       ambulance: AlertAmbulance.parse(m['ambulance']),
+      stripId: switch (_text(m['stripId'])) { '' => null, final id => id },
     );
   }
 
@@ -163,6 +165,11 @@ class AlertEvent {
   final AlertAck? ack;
   final AlertAmbulance? ambulance;
 
+  /// The recording of the ECG around the alert (users/{patient}/recordings/
+  /// {stripId}), once the server has linked it. Null before, and for an
+  /// alert whose kind keeps no ECG.
+  final String? stripId;
+
   /// The same alert with what a callable just answered, before the document
   /// itself arrives.
   AlertEvent withReply(AlertReply? r) => r == null
@@ -179,6 +186,7 @@ class AlertEvent {
           closeReason: closeReason,
           ack: ack ?? r.ack,
           ambulance: ambulance ?? r.ambulance,
+          stripId: stripId,
         );
 
   /// When it happened, for display. [createdAt] is when the server got it.

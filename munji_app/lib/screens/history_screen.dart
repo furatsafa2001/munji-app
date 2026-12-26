@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 
+import '../l10n/alert_strings.dart';
 import '../services/ecg_capture.dart';
 import '../services/history_data.dart';
 import '../services/recording_pdf.dart';
@@ -8,8 +9,10 @@ import '../services/report_data.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/ecg_paper.dart';
 
-/// Every 30-second recording the patient made, newest first, filtered by
-/// the same periods as reports (3 days, week, month, custom).
+/// Every 30-second recording the patient made and every alert strip,
+/// newest first, filtered by the same periods as reports (3 days, week,
+/// month, custom). Example strips are not here: they belong to the
+/// doctor's report (HistoryRepository.watch leaves them out).
 class HistoryScreen extends StatefulWidget {
   HistoryScreen({
     super.key,
@@ -214,7 +217,7 @@ class RecordingTile extends StatelessWidget {
                     Text(
                       [
                         t.seconds(r.durationSec),
-                        if (r.kind == 'event') t.eventKind,
+                        if (r.kind == 'event') t.alertName(r),
                       ].join(' · '),
                       style: MunjiText.small.copyWith(fontSize: 11.5),
                     ),
@@ -402,7 +405,15 @@ class _RecordingScreenState extends State<RecordingScreen> {
                 ),
               ),
               const SizedBox(height: MunjiSpace.md),
-              Text('25 mm/s · 10 mm/mV', style: MunjiText.small.copyWith(fontSize: 11)),
+              Text(
+                  snap.hasData
+                      ? '25 mm/s · ${_mm(EcgPaper.gainOf(snap.data!))} mm/mV'
+                      : '25 mm/s',
+                  style: MunjiText.small.copyWith(fontSize: 11)),
+              if (snap.hasData && snap.data!.hasGapsOrLeadOff) ...[
+                const SizedBox(height: 2),
+                Text(t.bandLine(snap.data!), style: MunjiText.small.copyWith(fontSize: 11)),
+              ],
               const SizedBox(height: MunjiSpace.sm),
               if (snap.hasError)
                 Padding(
@@ -422,13 +433,15 @@ class _RecordingScreenState extends State<RecordingScreen> {
                       builder: (_) => EcgZoomScreen(
                         data: snap.data!,
                         title: widget.isArabic ? 'تخطيط القلب مكبّرًا' : 'ECG, zoomed',
+                        noSignalLabel: t.noSignal,
+                        leadOffLabel: t.leadOff,
                       ),
                     )),
                     icon: const Icon(Icons.zoom_in_rounded),
                     label: Text(widget.isArabic ? 'تكبير' : 'Zoom'),
                   ),
                 ),
-                EcgPaper(data: snap.data!),
+                EcgPaper(data: snap.data!, noSignalLabel: t.noSignal, leadOffLabel: t.leadOff),
                 const SizedBox(height: MunjiSpace.lg),
                 ElevatedButton.icon(
                   onPressed: _busy ? null : () => _share(snap.data!),
@@ -466,6 +479,8 @@ class _RecordingScreenState extends State<RecordingScreen> {
     );
   }
 }
+
+String _mm(double v) => v == v.roundToDouble() ? v.toInt().toString() : v.toString();
 
 // ── pieces ─────────────────────────────────────────────────────────────────
 
@@ -520,6 +535,11 @@ class _RangePicker extends StatelessWidget {
   }
 }
 
+/// One fact of a recording: its value (and unit) over its label.
+///
+/// The value wraps onto a second line and the card grows, rather than the
+/// text getting smaller: many of our users are older and set a larger text
+/// size on their phone.
 class _Fact extends StatelessWidget {
   const _Fact({required this.value, required this.label, this.unit});
   final String value;
@@ -531,27 +551,29 @@ class _Fact extends StatelessWidget {
         children: [
           Directionality(
             textDirection: TextDirection.ltr,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(value,
-                    style: const TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w800,
-                      color: MunjiColors.ink,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    )),
-                if (unit != null) ...[
-                  const SizedBox(width: 3),
-                  Text(unit!, style: MunjiText.small.copyWith(fontSize: 11)),
-                ],
-              ],
+            child: Text.rich(
+              TextSpan(children: [
+                TextSpan(
+                  text: value,
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w800,
+                    color: MunjiColors.ink,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (unit != null)
+                  TextSpan(text: ' ${unit!}', style: MunjiText.small.copyWith(fontSize: 11)),
+              ]),
+              textAlign: TextAlign.center,
+              softWrap: true,
+              maxLines: 2,
             ),
           ),
           const SizedBox(height: 2),
-          Text(label, style: MunjiText.small.copyWith(color: MunjiColors.slate)),
+          Text(label,
+              textAlign: TextAlign.center,
+              style: MunjiText.small.copyWith(color: MunjiColors.slate)),
         ],
       );
 }
@@ -597,6 +619,38 @@ class _T {
   String get custom => ar ? 'مخصص' : 'Custom';
   String seconds(int s) => ar ? '$s ثانية' : '$s s';
   String get eventKind => ar ? 'تسجيل تنبيه' : 'Alert';
+
+  /// An alert strip's row: the alert's name, as the alert screens say it;
+  /// [eventKind] when the strip has no alert kind.
+  String alertName(Recording r) {
+    final code = r.resultCode;
+    if (code == null || code.isEmpty) return eventKind;
+    final tier = AlertTier.parse(r.resultTier) ?? alertKinds[code]?.tier ?? AlertTier.urgent;
+    return AlertStrings(ar).forPatient(code, tier);
+  }
+
+  String get noSignal => ar ? 'لا توجد إشارة' : 'No signal';
+  String get leadOff => ar ? 'القطب مفصول' : 'Lead off';
+
+  /// Under the scale, for a strip with gaps or a lead off: what the grey
+  /// bands are (a narrow band has no label of its own).
+  String bandLine(EcgRecordingData d) {
+    var missing = false, off = false;
+    for (var k = 0; k < d.samples.length; k++) {
+      if (d.isMissing(k)) missing = true;
+      if (d.isLeadOff(k)) off = true;
+    }
+    return [
+      if (missing)
+        ar
+            ? 'المنطقة الرمادية بلا خط: لا توجد إشارة، ما وصلت البيانات من اللاصقة'
+            : "Grey band with no trace: no signal, the patch's data did not arrive",
+      if (off)
+        ar
+            ? 'المنطقة الرمادية بخط فاتح: القطب مفصول، لا يُعتمد على القراءة'
+            : 'Grey band with a grey trace: a lead was off, the reading is not reliable',
+    ].join('. ');
+  }
   String get empty => ar
       ? 'لا توجد تسجيلات في هذه الفترة.\nسجّل من تبويب القياس.'
       : 'No recordings in this period.\nRecord one from the Monitor tab.';

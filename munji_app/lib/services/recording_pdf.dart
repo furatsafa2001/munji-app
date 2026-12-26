@@ -4,6 +4,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../l10n/alert_strings.dart';
 import 'device_config.dart';
 import 'ecg_capture.dart';
 import 'history_data.dart';
@@ -48,6 +49,37 @@ class CutRun {
   final RowEdge edge;
 }
 
+/// Consecutive present samples of one row drawn in one colour: black, or
+/// grey where a lead was off ([leadOff]). [first] and [last] are sample
+/// indexes, both inclusive. A run that starts right after the previous
+/// one's last sample joins it; a run after a missing sample starts a new
+/// line, so the trace breaks at a gap and nowhere else.
+class TraceRun {
+  const TraceRun(this.first, this.last, {required this.leadOff});
+
+  final int first;
+  final int last;
+  final bool leadOff;
+
+  @override
+  String toString() => '$first-$last${leadOff ? ' lead off' : ''}';
+}
+
+enum BandKind { noSignal, leadOff }
+
+/// A stretch of one row drawn under a grey band: samples missing
+/// ([BandKind.noSignal]) or with a lead off. Both indexes inclusive.
+class Band {
+  const Band(this.first, this.last, this.kind);
+
+  final int first;
+  final int last;
+  final BandKind kind;
+
+  @override
+  String toString() => '$first-$last ${kind.name}';
+}
+
 /// The paper's vertical scale, as pure functions so it can be tested without
 /// building a PDF. Heights are in mm above the row's bottom edge.
 ///
@@ -69,16 +101,17 @@ class EcgScale {
   /// (0.4 x 50 is 20.000000000000004) from pushing it out.
   static const double _slackMm = 1e-6;
 
-  /// The row's baseline: the median of its samples, in mV. The median, not
-  /// the mean, so a tall QRS does not pull the baseline up.
+  /// The row's baseline: the median of its present samples, in mV. The
+  /// median, not the mean, so a tall QRS does not pull the baseline up. A
+  /// missing sample (NaN) is no value and is left out; a row with none
+  /// present has baseline 0.
   static double baseline(EcgRecordingData data, int from, int to) {
-    if (to <= from) return 0;
-    final v = Float64List(to - from);
-    for (var k = from; k < to; k++) {
-      v[k - from] = data.mvAt(k);
-    }
-    v.sort();
+    final v = <double>[
+      for (var k = from; k < to; k++)
+        if (!data.isMissing(k)) data.mvAt(k),
+    ]..sort();
     final n = v.length;
+    if (n == 0) return 0;
     return n.isOdd ? v[n ~/ 2] : (v[n ~/ 2 - 1] + v[n ~/ 2]) / 2;
   }
 
@@ -110,6 +143,7 @@ class EcgScale {
       ];
 
   /// The runs of samples of one row that are past its edge at [mmPerMv].
+  /// A missing sample is never past an edge: it ends a run.
   static List<CutRun> cutRuns({
     required EcgRecordingData data,
     required int from,
@@ -122,7 +156,7 @@ class EcgScale {
     int? start;
     RowEdge? edge;
     for (var k = from; k <= to; k++) {
-      final e = k == to
+      final e = k == to || data.isMissing(k)
           ? null
           : pastEdge(
               sampleY(mv: data.mvAt(k), baselineMv: baselineMv, mmPerMv: mmPerMv, rowMm: rowMm),
@@ -175,6 +209,57 @@ class EcgScale {
 
   /// The calibration pulse is 1 mV at the chosen gain.
   static double pulseHeightMm(double mmPerMv) => 1.0 * mmPerMv;
+
+  /// The trace of one row, [from, to): its present samples, in runs of one
+  /// colour (see [TraceRun]). Missing samples are in no run.
+  static List<TraceRun> traceRuns(EcgRecordingData data, int from, int to) {
+    final runs = <TraceRun>[];
+    int? start;
+    var leadOff = false;
+    for (var k = from; k <= to; k++) {
+      final present = k < to && !data.isMissing(k);
+      final off = present && data.isLeadOff(k);
+      if (start != null && (!present || off != leadOff)) {
+        runs.add(TraceRun(start, k - 1, leadOff: leadOff));
+        start = null;
+      }
+      if (present && start == null) {
+        start = k;
+        leadOff = off;
+      }
+    }
+    return runs;
+  }
+
+  /// The grey bands of one row, [from, to): where samples are missing, and
+  /// where a lead was off.
+  static List<Band> bands(EcgRecordingData data, int from, int to) {
+    final out = <Band>[];
+    int? start;
+    BandKind? kind;
+    for (var k = from; k <= to; k++) {
+      final BandKind? b = k == to
+          ? null
+          : data.isMissing(k)
+              ? BandKind.noSignal
+              : data.isLeadOff(k)
+                  ? BandKind.leadOff
+                  : null;
+      if (b != kind) {
+        if (kind != null) out.add(Band(start!, k - 1, kind));
+        start = k;
+        kind = b;
+      }
+    }
+    return out;
+  }
+
+  /// The width a band label of [text] needs at [fontSize], in the same unit
+  /// as the font size: a generous estimate (0.62 em a character, plus a
+  /// little room on each side), so a label that fits is never cut. A band
+  /// narrower than this gets no label; the line under the scale explains it.
+  static double labelWidth(String text, double fontSize) =>
+      text.length * fontSize * 0.62 + fontSize;
 }
 
 /// One recording for a doctor, on A4 landscape:
@@ -260,6 +345,80 @@ class RecordingPdf {
     ];
   }
 
+  /// The page's title, in reading order. A manual recording: "ECG
+  /// recording". An alert strip: what it is and the alert's name
+  /// (AlertStrings), then the alert's code in its own left-to-right piece.
+  /// An example strip: what it is and its kind.
+  static List<PdfPiece> titlePieces({required Recording recording, required bool arabic}) {
+    switch (recording.kind) {
+      case 'event':
+        final code = recording.resultCode;
+        final head = arabic ? 'تخطيط القلب وقت التنبيه' : 'ECG at the alert';
+        if (code == null || code.isEmpty) return [PdfPiece(head)];
+        final tier = AlertTier.parse(recording.resultTier) ?? alertKinds[code]?.tier ?? AlertTier.urgent;
+        return [
+          PdfPiece('$head:'),
+          PdfPiece(AlertStrings(arabic).forPatient(code, tier)),
+          PdfPiece('($code)', ltr: true),
+        ];
+      case 'example':
+        final kind = recording.exampleKind;
+        final head = arabic ? 'مقطع نموذجي' : 'Example strip';
+        if (kind == null || kind.isEmpty) return [PdfPiece(head)];
+        return [PdfPiece('$head:'), PdfPiece(kind, ltr: true)];
+      default:
+        return [PdfPiece(arabic ? 'تسجيل تخطيط القلب' : 'ECG recording')];
+    }
+  }
+
+  /// The band label of [kind], as drawn on the band when it fits.
+  static String bandLabel(BandKind kind, {required bool arabic}) => switch (kind) {
+        BandKind.noSignal => arabic ? 'لا توجد إشارة' : 'No signal',
+        BandKind.leadOff => arabic ? 'القطب مفصول' : 'Lead off',
+      };
+
+  /// What the grey bands of [data] are, as (label, explanation) pairs: one
+  /// for missing samples, one for a lead off, each only if the recording
+  /// has it. Empty for every manual recording.
+  static List<(String, String)> bandParts(EcgRecordingData data, {required bool arabic}) {
+    var missing = false, leadOff = false;
+    for (var k = 0; k < data.samples.length; k++) {
+      if (data.isMissing(k)) missing = true;
+      if (data.isLeadOff(k)) leadOff = true;
+    }
+    return [
+      if (missing)
+        arabic
+            ? ('المنطقة الرمادية بلا خط', 'لا توجد إشارة، لم تصل البيانات من اللاصقة.')
+            : ('Grey band with no trace', "no signal, the patch's data did not arrive."),
+      if (leadOff)
+        arabic
+            ? ('المنطقة الرمادية بخط فاتح', 'القطب مفصول، لا يُعتمد على القراءة.')
+            : ('Grey band with a grey trace', 'a lead was off, the reading is not reliable.'),
+    ];
+  }
+
+  /// The line under the scale that explains the grey bands, or null when
+  /// the recording has none (every manual recording).
+  static String? bandLine(EcgRecordingData data, {required bool arabic}) {
+    final parts = bandParts(data, arabic: arabic);
+    return parts.isEmpty ? null : parts.map((p) => '${p.$1}: ${p.$2}').join(' ');
+  }
+
+  /// The band line as widgets: each label and its colon in a tight Row
+  /// ([labelWidget]), each explanation its own text, so the pdf package's
+  /// bidi never moves a colon or a space inside an Arabic sentence.
+  static pw.Widget bandLineWidget(List<(String, String)> parts, pw.TextStyle style) => pw.Wrap(
+        spacing: _scaleGap,
+        runSpacing: 2,
+        children: [
+          for (final (label, text) in parts) ...[
+            labelWidget(label, style),
+            pw.Text(text, style: style),
+          ],
+        ],
+      );
+
   static pw.Widget pieceWidget(PdfPiece p, pw.TextStyle style) {
     final text = pw.Text(p.text, style: style);
     return p.ltr ? pw.Directionality(textDirection: pw.TextDirection.ltr, child: text) : text;
@@ -317,8 +476,9 @@ class RecordingPdf {
   }) async {
     final regular = pw.Font.ttf(await rootBundle.load('assets/fonts/Tajawal-Regular.ttf'));
     final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/Tajawal-Bold.ttf'));
+    final title = titlePieces(recording: recording, arabic: arabic);
     final doc = pw.Document(
-      title: arabic ? 'تسجيل تخطيط القلب' : 'ECG recording',
+      title: title.map((p) => p.text).join(' '),
       author: 'Munji',
       theme: pw.ThemeData.withFont(base: regular, bold: bold),
     );
@@ -328,6 +488,12 @@ class RecordingPdf {
     const minor = PdfColor.fromInt(0xFFF6DCDC);
     const major = PdfColor.fromInt(0xFFE9AEAE);
     const tickRed = PdfColor.fromInt(0xFFD0021B);
+    const noSignalBand = PdfColor.fromInt(0xFFE3E6EA);
+    const leadOffBand = PdfColor.fromInt(0xFFF0F1F3);
+    const leadOffTrace = PdfColor.fromInt(0xFF9AA4AE);
+    const bandText = PdfColor.fromInt(0xFF5B6773);
+    const bandFontPt = 6.0;
+    final bands = bandParts(data, arabic: arabic);
 
     const mm = PdfPageFormat.mm;
     final fields = headerFields(recording: recording, data: data, patientName: patientName, arabic: arabic);
@@ -386,27 +552,46 @@ class RecordingPdf {
         },
       );
 
+      final perRow = seconds * data.sampleRateHz;
+      final rowBands = EcgScale.bands(data, from, to);
+      double bandX(Band b) => (b.first - from) / perRow * w;
+      double bandW(Band b) => (b.last + 1 - b.first) / perRow * w;
+
       final trace = pw.CustomPaint(
         size: PdfPoint(w, h),
         painter: (g, size) {
           grid(g, size);
           if (to <= from) return;
-          final baseMv = EcgScale.baseline(data, from, to);
-          final perRow = seconds * data.sampleRateHz;
-          double xOf(num k) => (k - from) / perRow * size.x;
-          g
-            ..setStrokeColor(PdfColors.black)
-            ..setLineWidth(0.8);
-          for (var k = from; k < to; k++) {
-            final yMm = EcgScale.sampleY(mv: data.mvAt(k), baselineMv: baseMv, mmPerMv: mmPerMv, rowMm: heightMm);
-            final y = EcgScale.drawnY(yMm, heightMm) * mm;
-            if (k == from) {
-              g.moveTo(xOf(k), y);
-            } else {
-              g.lineTo(xOf(k), y);
-            }
+          // under the trace: a light grey band where there is no signal or
+          // a lead was off
+          for (final b in rowBands) {
+            g
+              ..setFillColor(b.kind == BandKind.noSignal ? noSignalBand : leadOffBand)
+              ..drawRect(bandX(b), 0, bandW(b), size.y)
+              ..fillPath();
           }
-          g.strokePath();
+          final baseMv = EcgScale.baseline(data, from, to);
+          double xOf(num k) => (k - from) / perRow * size.x;
+          double yOf(int k) =>
+              EcgScale.drawnY(
+                  EcgScale.sampleY(mv: data.mvAt(k), baselineMv: baseMv, mmPerMv: mmPerMv, rowMm: heightMm),
+                  heightMm) *
+              mm;
+          // the trace breaks where samples are missing, and is grey where
+          // a lead was off; a run right after another joins it
+          for (final r in EcgScale.traceRuns(data, from, to)) {
+            g
+              ..setStrokeColor(r.leadOff ? leadOffTrace : PdfColors.black)
+              ..setLineWidth(0.8);
+            final joined = r.first > from && !data.isMissing(r.first - 1);
+            final start = joined ? r.first - 1 : r.first;
+            g.moveTo(xOf(start), yOf(start));
+            for (var k = start + 1; k <= r.last; k++) {
+              g.lineTo(xOf(k), yOf(k));
+            }
+            if (r.first == r.last && !joined) g.lineTo(xOf(r.first) + 0.3, yOf(r.first));
+            g.strokePath();
+          }
 
           // a short red tick at the edge for each run drawn on it
           final runs = EcgScale.cutRuns(
@@ -427,7 +612,29 @@ class RecordingPdf {
         },
       );
 
-      return pw.Row(children: [pulse, trace]);
+      // a band's label, only where the band is wide enough for it
+      final labels = [
+        for (final b in rowBands)
+          if (bandW(b) >= EcgScale.labelWidth(bandLabel(b.kind, arabic: arabic), bandFontPt))
+            pw.Positioned(
+              left: bandX(b),
+              top: 1.5,
+              child: pw.SizedBox(
+                width: bandW(b),
+                child: pw.Directionality(
+                  textDirection: arabic ? pw.TextDirection.rtl : pw.TextDirection.ltr,
+                  child: pw.Text(bandLabel(b.kind, arabic: arabic),
+                      textAlign: pw.TextAlign.center,
+                      style: const pw.TextStyle(fontSize: bandFontPt, color: bandText)),
+                ),
+              ),
+            ),
+      ];
+
+      return pw.Row(children: [
+        pulse,
+        labels.isEmpty ? trace : pw.Stack(children: [trace, ...labels]),
+      ]);
     }
 
     pw.Widget header(List<PdfPiece> scale) => pw.Column(
@@ -436,8 +643,10 @@ class RecordingPdf {
             pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
-                pw.Text(arabic ? 'تسجيل تخطيط القلب' : 'ECG recording',
-                    style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold, color: blue)),
+                pw.Expanded(
+                  child: scaleLineWidget(
+                      title, pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold, color: blue)),
+                ),
                 pw.Text('Munji', style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold, color: blue)),
               ],
             ),
@@ -445,6 +654,10 @@ class RecordingPdf {
             infoLine(fields),
             pw.SizedBox(height: 4),
             scaleLineWidget(scale, pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: blue)),
+            if (bands.isNotEmpty) ...[
+              pw.SizedBox(height: 2),
+              bandLineWidget(bands, const pw.TextStyle(fontSize: 8, color: muted)),
+            ],
             pw.SizedBox(height: 6),
           ],
         );

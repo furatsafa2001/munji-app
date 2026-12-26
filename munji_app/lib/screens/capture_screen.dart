@@ -43,7 +43,8 @@ class _CaptureScreenState extends State<CaptureScreen> {
       _service is RealMunjiDeviceService ? _service : null;
   late final RecordingService _recordings = widget._recordings ?? RecordingService();
   final _history = HistoryRepository();
-  late final Stream<List<Recording>> _latest = _history.latest();
+  // the capture screen lists the patient's own recordings, no strips
+  late final Stream<List<Recording>> _latest = _history.latestManual();
 
   late DeviceState _state = _service.state;
   StreamSubscription<DeviceState>? _stateSub;
