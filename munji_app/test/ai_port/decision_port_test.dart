@@ -4,10 +4,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:munji_app/ai/decision_layer.dart';
 import 'package:munji_app/ai/fast_narrow.dart';
-import 'package:munji_app/ai/packet_stream.dart' show GapCause;
 import 'package:munji_app/ai/rate_rules.dart';
 
 import 'calls_check.dart' show alertRows;
+import 'decision_calls.dart';
 
 /// The decision layer's port against munji-ai's decision_golden_v2.json: each
 /// case's calls, in order, on a new DecisionLayer, with no model and no
@@ -236,10 +236,10 @@ void main() {
         final args = call[1] as List;
         final kw = (call[2] as Map).cast<String, Object?>();
         final got = switch (method) {
-          'on_shockable' => _onShockable(dl, args, kw),
+          'on_shockable' => onShockableCall(dl, args, kw),
           'on_rhythm' => _onRhythm(dl, args, kw),
-          'on_rate' => _onRate(dl, args, kw),
-          'on_beat_check' => _onBeatCheck(dl, args, kw),
+          'on_rate' => onRateCall(dl, args, kw),
+          'on_beat_check' => onBeatCheckCall(dl, args, kw),
           'flush' => _flush(dl, args, kw),
           'on_beats' => _onBeats(dl, args, kw),
           'on_template_beats' => _onTemplateBeats(dl, args, kw),
@@ -919,34 +919,6 @@ const _ported = {
   'set_baseline',
 };
 
-/// export/app_golden_v2.py _de, for on_shockable: [t, p_shockable, rate] and
-/// usable, lead_off, beats, p_vt, no_data; p_shockable null is NaN. Of the
-/// rate report on_shockable reads only its bpm (null is NaN, as _de's _num).
-/// beats is the own-beat check's input, off in munji-ai's config and not
-/// ported: with it off, munji-ai's alerts do not depend on it.
-List<Alert> _onShockable(DecisionLayer dl, List args, Map<String, Object?> kw) {
-  _onlyKnown(kw, const {
-    'rate',
-    'usable',
-    'lead_off',
-    'beats',
-    'p_vt',
-    'no_data',
-  });
-  expect(args.length, inInclusiveRange(2, 3), reason: 'on_shockable args');
-  final rate = (args.length > 2 ? args[2] : kw['rate']) as Map?;
-  final noData = kw['no_data'] as String?;
-  return dl.onShockable(
-    _num(args[0]),
-    _num(args[1]),
-    rateBpm: rate == null ? null : _num(rate['bpm']),
-    usable: kw['usable'] as bool? ?? true,
-    leadOff: kw['lead_off'] as bool?,
-    pVt: (kw['p_vt'] as num?)?.toDouble(),
-    noData: noData == null ? null : GapCause.values.byName(noData),
-  );
-}
-
 /// export/app_golden_v2.py _de, for on_rhythm: [t, [p_nsr, p_af, p_other]]
 /// and usable, lead_off; a probability null is NaN.
 List<Alert> _onRhythm(DecisionLayer dl, List args, Map<String, Object?> kw) {
@@ -959,56 +931,6 @@ List<Alert> _onRhythm(DecisionLayer dl, List args, Map<String, Object?> kw) {
     (_num(p[0]), _num(p[1]), _num(p[2])),
     usable: kw['usable'] as bool? ?? true,
     leadOff: kw['lead_off'] as bool?,
-  );
-}
-
-/// export/app_golden_v2.py _de, for on_rate: [t, rate] and usable, lead_off,
-/// complete. rate: null (the window had a sample missing) or {bpm, findings:
-/// [kind, severity, value, detail], withheld}; a value null is NaN. withheld
-/// (the gap search's, for the report) is part 8-4 and not read.
-List<Alert> _onRate(DecisionLayer dl, List args, Map<String, Object?> kw) {
-  _onlyKnown(kw, const {'usable', 'lead_off', 'complete'});
-  expect(args.length, 2, reason: 'on_rate args');
-  final r = args[1] as Map?;
-  final rate = r == null
-      ? null
-      : RateReport(
-          bpm: _num(r['bpm']),
-          findings: [
-            for (final f in (r['findings'] as List).cast<List>())
-              Finding(
-                f[0] as String,
-                f[1] as String,
-                _num(f[2]),
-                f[3] as String,
-              ),
-          ],
-        );
-  return dl.onRate(
-    _num(args[0]),
-    rate,
-    usable: kw['usable'] as bool? ?? true,
-    leadOff: kw['lead_off'] as bool?,
-    complete: kw['complete'] as bool? ?? true,
-  );
-}
-
-/// export/app_golden_v2.py _de, for on_beat_check: [{t, beats, spans,
-/// final}].
-List<Alert> _onBeatCheck(DecisionLayer dl, List args, Map<String, Object?> kw) {
-  _onlyKnown(kw, const {});
-  expect(args.length, 1, reason: 'on_beat_check args');
-  final u = args[0] as Map;
-  return dl.onBeatCheck(
-    BeatUpdate(
-      _num(u['t']),
-      [for (final b in u['beats'] as List) b as int],
-      [
-        for (final s in (u['spans'] as List).cast<List>())
-          (s[0] as int, s[1] as int),
-      ],
-      u['final'] as int,
-    ),
   );
 }
 
