@@ -1,9 +1,10 @@
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'pdf_fonts.dart';
+import 'pdf_text.dart';
 import 'report_data.dart';
 
 /// The period report as a PDF, in the app's language.
@@ -11,8 +12,8 @@ import 'report_data.dart';
 /// Always one row per day, even when the screen showed hours, so a printed
 /// month fits on a page or two and a doctor can scan it. The figures are
 /// the same ones the screen shows (ReportSummary), so the two never
-/// disagree. Font is Tajawal, bundled, because the default PDF fonts have
-/// no Arabic.
+/// disagree. Fonts are PdfFonts (IBM Plex Sans Arabic, bundled), because the
+/// default PDF fonts have no Arabic.
 class ReportPdf {
   static Future<Uint8List> build({
     required ReportSummary summary,
@@ -20,8 +21,6 @@ class ReportPdf {
     required bool arabic,
     DateTime? generatedAt,
   }) async {
-    final regular = pw.Font.ttf(await rootBundle.load('assets/fonts/Tajawal-Regular.ttf'));
-    final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/Tajawal-Bold.ttf'));
     final t = _T(arabic);
     final p = summary.period;
     final days = _byDay(summary);
@@ -30,7 +29,7 @@ class ReportPdf {
     final doc = pw.Document(
       title: t.title,
       author: 'Munji',
-      theme: pw.ThemeData.withFont(base: regular, bold: bold),
+      theme: await PdfFonts.theme(arabic: arabic),
     );
 
     const blue = PdfColor.fromInt(0xFF00537A);
@@ -96,7 +95,7 @@ class ReportPdf {
           pw.Table(
             columnWidths: const {0: pw.FixedColumnWidth(90), 1: pw.FlexColumnWidth()},
             children: [
-              _kv(t.patient, patientName.isEmpty ? '-' : patientName),
+              _kv(t.patient, patientName.isEmpty ? '-' : patientName, typed: true, arabic: arabic),
               _kv(t.period, '${t.date(p.first)}  –  ${t.date(p.last)}  (${p.days} ${t.daysWord})'),
               _kv(t.generated, '${t.date(Riyadh.dateOf(now))}  ${_hm(now)}'),
             ],
@@ -147,14 +146,22 @@ class ReportPdf {
     return doc.save();
   }
 
-  static pw.TableRow _kv(String k, String v) => pw.TableRow(children: [
+  static const _valueStyle = pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold);
+
+  /// The patient's name as the report draws it: typed by a person, so in the
+  /// direction of its own first letter (typedText), and aligned to the
+  /// page's start so it stays where the other values are.
+  static pw.Text patientValue(String name, {required bool arabic}) =>
+      typedText(name, _valueStyle, textAlign: arabic ? pw.TextAlign.right : pw.TextAlign.left);
+
+  static pw.TableRow _kv(String k, String v, {bool typed = false, bool arabic = false}) => pw.TableRow(children: [
         pw.Padding(
           padding: const pw.EdgeInsets.symmetric(vertical: 2),
           child: pw.Text(k, style: const pw.TextStyle(fontSize: 10, color: PdfColor.fromInt(0xFF6B7C8F))),
         ),
         pw.Padding(
           padding: const pw.EdgeInsets.symmetric(vertical: 2),
-          child: pw.Text(v, style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+          child: typed ? patientValue(v, arabic: arabic) : pw.Text(v, style: _valueStyle),
         ),
       ]);
 
