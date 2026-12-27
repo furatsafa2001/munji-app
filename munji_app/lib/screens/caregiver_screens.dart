@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../l10n/alert_strings.dart';
 import '../services/account_service.dart';
+import '../services/ai_report_data.dart';
 import '../services/alert_service.dart';
 import '../services/history_data.dart';
 import '../services/link_service.dart';
@@ -834,6 +835,8 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
         fullName: _name,
         patientId: widget.link.patientId,
         repository: ReportRepository(db: widget.db),
+        aiRepository: AiReportRepository(db: widget.db),
+        history: _history,
       ),
     );
   }
@@ -994,8 +997,8 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
                           icon: Icons.insert_chart_outlined_rounded,
                           title: ar ? 'التقارير' : 'Reports',
                           subtitle: ar
-                              ? 'النبض و HRV على أيام وأسابيع'
-                              : 'Heart rate and HRV over days and weeks',
+                              ? 'النبض و HRV، وتحليل النظم الآلي مع مقاطع ECG'
+                              : 'Heart rate, HRV, and the automated rhythm analysis with ECG strips',
                           onTap: _openReports,
                         ),
                         const SizedBox(height: MunjiSpace.md),
