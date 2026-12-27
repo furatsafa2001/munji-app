@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -8,6 +7,8 @@ import '../l10n/alert_strings.dart';
 import 'device_config.dart';
 import 'ecg_capture.dart';
 import 'history_data.dart';
+import 'pdf_fonts.dart';
+import 'pdf_text.dart';
 import 'report_data.dart';
 
 /// A run of text on the header or the scale line.
@@ -17,12 +18,16 @@ import 'report_data.dart';
 /// page's direction. No widget holds both directions, so the bidi algorithm
 /// never reorders a value's parts. The pdf package shapes and orders Arabic
 /// only inside a right-to-left widget, so text that may be Arabic (a label,
-/// a patient's name, an Arabic note) is never marked [ltr].
+/// a patient's name, an Arabic note) is never marked [ltr]. Text a person
+/// typed ([typed]: the patient's name) is drawn in the direction of its own
+/// first strong letter (typedTextDirection), so an Arabic name reads right
+/// on an English page and a Latin name on an Arabic one.
 class PdfPiece {
-  const PdfPiece(this.text, {this.ltr = false});
+  const PdfPiece(this.text, {this.ltr = false, this.typed = false});
 
   final String text;
   final bool ltr;
+  final bool typed;
 
   @override
   String toString() => ltr ? 'ltr($text)' : text;
@@ -307,8 +312,8 @@ class RecordingPdf {
       hrv = [PdfPiece('${recording.rmssd!.round()} ms (RMSSD, $secs s, short-term)', ltr: true)];
     }
     return [
-      // a name may be Arabic, so it stays in the page's direction
-      HeaderField(arabic ? 'المريض' : 'Patient', [PdfPiece(patientName.isEmpty ? '-' : patientName)]),
+      // typed by a person: drawn in the direction of its own first letter
+      HeaderField(arabic ? 'المريض' : 'Patient', [PdfPiece(patientName.isEmpty ? '-' : patientName, typed: true)]),
       HeaderField(arabic ? 'التاريخ' : 'Date', [PdfPiece(when, ltr: true)]),
       HeaderField(arabic ? 'متوسط النبض' : 'Avg HR', [PdfPiece(hr, ltr: true)]),
       HeaderField('HRV', hrv),
@@ -420,7 +425,7 @@ class RecordingPdf {
       );
 
   static pw.Widget pieceWidget(PdfPiece p, pw.TextStyle style) {
-    final text = pw.Text(p.text, style: style);
+    final text = p.typed ? typedText(p.text, style) : pw.Text(p.text, style: style);
     return p.ltr ? pw.Directionality(textDirection: pw.TextDirection.ltr, child: text) : text;
   }
 
@@ -474,13 +479,11 @@ class RecordingPdf {
     required String patientName,
     required bool arabic,
   }) async {
-    final regular = pw.Font.ttf(await rootBundle.load('assets/fonts/Tajawal-Regular.ttf'));
-    final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/Tajawal-Bold.ttf'));
     final title = titlePieces(recording: recording, arabic: arabic);
     final doc = pw.Document(
       title: title.map((p) => p.text).join(' '),
       author: 'Munji',
-      theme: pw.ThemeData.withFont(base: regular, bold: bold),
+      theme: await PdfFonts.theme(arabic: arabic),
     );
 
     const blue = PdfColor.fromInt(0xFF00537A);

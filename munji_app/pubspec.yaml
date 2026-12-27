@@ -85,6 +85,9 @@ flutter:
     - assets/images/heart.webp
     - assets/fonts/Tajawal-Regular.ttf
     - assets/fonts/Tajawal-Bold.ttf
+    - assets/fonts/IBMPlexSansArabic-Regular.ttf
+    - assets/fonts/IBMPlexSansArabic-Bold.ttf
+    - assets/fonts/IBMPlexSansArabic-OFL.txt
     - assets/models/quality_gate.tflite
     - assets/models/beat_segmenter.tflite
     - assets/models/shockable_net.tflite
@@ -93,8 +96,10 @@ flutter:
     - assets/models/wide_baseline.tflite
     - assets/models/template_comparator.tflite
 
-  # Arabic UI font (the theme already asks for 'Tajawal'), and the PDF
-  # report loads the same files. OFL licence in assets/fonts/OFL.txt.
+  # Arabic UI font (the theme already asks for 'Tajawal'). OFL licence in
+  # assets/fonts/OFL.txt. The PDFs use IBM Plex Sans Arabic instead
+  # (assets above, lib/services/pdf_fonts.dart), licence
+  # IBMPlexSansArabic-OFL.txt.
   fonts:
     - family: Tajawal
       fonts:
