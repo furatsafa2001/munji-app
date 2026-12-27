@@ -473,6 +473,161 @@ class RecordingPdf {
         children: [for (final p in pieces) pieceWidget(p, style)],
       );
 
+  static const _minor = PdfColor.fromInt(0xFFF6DCDC);
+  static const _major = PdfColor.fromInt(0xFFE9AEAE);
+  static const _tickRed = PdfColor.fromInt(0xFFD0021B);
+  static const _noSignalBand = PdfColor.fromInt(0xFFE3E6EA);
+  static const _leadOffBand = PdfColor.fromInt(0xFFF0F1F3);
+  static const _leadOffTrace = PdfColor.fromInt(0xFF9AA4AE);
+  static const _bandText = PdfColor.fromInt(0xFF5B6773);
+  static const _bandFontPt = 6.0;
+
+  /// One row of paper at a given scale, with its calibration pulse: samples
+  /// [from] (inclusive) to [to] (exclusive) of [data], on the grid, with its
+  /// gaps as grey bands and a red tick for each run drawn on the edge. The
+  /// recording PDF draws every row with it, and so does the doctor's report
+  /// for its example strips.
+  static pw.Widget paperRow({
+    required EcgRecordingData data,
+    required bool arabic,
+    required int from,
+    required int to,
+    required double seconds,
+    required double mmPerSec,
+    required double mmPerMv,
+    required double heightMm,
+  }) {
+    const mm = PdfPageFormat.mm;
+    final w = seconds * mmPerSec * mm;
+    final h = heightMm * mm;
+    final pulseW = 0.2 * mmPerSec * mm + 4 * mm;
+
+    void grid(PdfGraphics g, PdfPoint size) {
+      for (var i = 0; i * mm <= size.x + 0.01; i++) {
+        g
+          ..setStrokeColor(i % 5 == 0 ? _major : _minor)
+          ..setLineWidth(i % 5 == 0 ? 0.6 : 0.25)
+          ..moveTo(i * mm, 0)
+          ..lineTo(i * mm, size.y)
+          ..strokePath();
+      }
+      for (var j = 0; j * mm <= size.y + 0.01; j++) {
+        g
+          ..setStrokeColor(j % 5 == 0 ? _major : _minor)
+          ..setLineWidth(j % 5 == 0 ? 0.6 : 0.25)
+          ..moveTo(0, j * mm)
+          ..lineTo(size.x, j * mm)
+          ..strokePath();
+      }
+    }
+
+    final pulse = pw.CustomPaint(
+      size: PdfPoint(pulseW, h),
+      painter: (g, size) {
+        grid(g, size);
+        // PDF y grows upwards
+        final base = heightMm * EcgScale.baselineAt * mm;
+        final top = base + EcgScale.pulseHeightMm(mmPerMv) * mm; // 1 mV
+        final x0 = 2 * mm;
+        final x1 = x0 + 0.2 * mmPerSec * mm; // 0.2 s wide
+        g
+          ..setStrokeColor(PdfColors.black)
+          ..setLineWidth(0.8)
+          ..moveTo(0, base)
+          ..lineTo(x0, base)
+          ..lineTo(x0, top)
+          ..lineTo(x1, top)
+          ..lineTo(x1, base)
+          ..lineTo(size.x, base)
+          ..strokePath();
+      },
+    );
+
+    final perRow = seconds * data.sampleRateHz;
+    final rowBands = EcgScale.bands(data, from, to);
+    double bandX(Band b) => (b.first - from) / perRow * w;
+    double bandW(Band b) => (b.last + 1 - b.first) / perRow * w;
+
+    final trace = pw.CustomPaint(
+      size: PdfPoint(w, h),
+      painter: (g, size) {
+        grid(g, size);
+        if (to <= from) return;
+        // under the trace: a light grey band where there is no signal or
+        // a lead was off
+        for (final b in rowBands) {
+          g
+            ..setFillColor(b.kind == BandKind.noSignal ? _noSignalBand : _leadOffBand)
+            ..drawRect(bandX(b), 0, bandW(b), size.y)
+            ..fillPath();
+        }
+        final baseMv = EcgScale.baseline(data, from, to);
+        double xOf(num k) => (k - from) / perRow * size.x;
+        double yOf(int k) =>
+            EcgScale.drawnY(
+                EcgScale.sampleY(mv: data.mvAt(k), baselineMv: baseMv, mmPerMv: mmPerMv, rowMm: heightMm),
+                heightMm) *
+            mm;
+        // the trace breaks where samples are missing, and is grey where
+        // a lead was off; a run right after another joins it
+        for (final r in EcgScale.traceRuns(data, from, to)) {
+          g
+            ..setStrokeColor(r.leadOff ? _leadOffTrace : PdfColors.black)
+            ..setLineWidth(0.8);
+          final joined = r.first > from && !data.isMissing(r.first - 1);
+          final start = joined ? r.first - 1 : r.first;
+          g.moveTo(xOf(start), yOf(start));
+          for (var k = start + 1; k <= r.last; k++) {
+            g.lineTo(xOf(k), yOf(k));
+          }
+          if (r.first == r.last && !joined) g.lineTo(xOf(r.first) + 0.3, yOf(r.first));
+          g.strokePath();
+        }
+
+        // a short red tick at the edge for each run drawn on it
+        final runs = EcgScale.cutRuns(
+            data: data, from: from, to: to, baselineMv: baseMv, mmPerMv: mmPerMv, rowMm: heightMm);
+        if (runs.isEmpty) return;
+        g
+          ..setStrokeColor(_tickRed)
+          ..setLineWidth(1.4);
+        for (final r in runs) {
+          final x = xOf((r.first + r.last) / 2);
+          final edge = r.edge == RowEdge.top ? size.y : 0.0;
+          final inward = r.edge == RowEdge.top ? -2.5 * mm : 2.5 * mm;
+          g
+            ..moveTo(x, edge)
+            ..lineTo(x, edge + inward)
+            ..strokePath();
+        }
+      },
+    );
+
+    // a band's label, only where the band is wide enough for it
+    final labels = [
+      for (final b in rowBands)
+        if (bandW(b) >= EcgScale.labelWidth(bandLabel(b.kind, arabic: arabic), _bandFontPt))
+          pw.Positioned(
+            left: bandX(b),
+            top: 1.5,
+            child: pw.SizedBox(
+              width: bandW(b),
+              child: pw.Directionality(
+                textDirection: arabic ? pw.TextDirection.rtl : pw.TextDirection.ltr,
+                child: pw.Text(bandLabel(b.kind, arabic: arabic),
+                    textAlign: pw.TextAlign.center,
+                    style: const pw.TextStyle(fontSize: _bandFontPt, color: _bandText)),
+              ),
+            ),
+          ),
+    ];
+
+    return pw.Row(children: [
+      pulse,
+      labels.isEmpty ? trace : pw.Stack(children: [trace, ...labels]),
+    ]);
+  }
+
   static Future<Uint8List> build({
     required Recording recording,
     required EcgRecordingData data,
@@ -488,157 +643,9 @@ class RecordingPdf {
 
     const blue = PdfColor.fromInt(0xFF00537A);
     const muted = PdfColor.fromInt(0xFF6B7C8F);
-    const minor = PdfColor.fromInt(0xFFF6DCDC);
-    const major = PdfColor.fromInt(0xFFE9AEAE);
-    const tickRed = PdfColor.fromInt(0xFFD0021B);
-    const noSignalBand = PdfColor.fromInt(0xFFE3E6EA);
-    const leadOffBand = PdfColor.fromInt(0xFFF0F1F3);
-    const leadOffTrace = PdfColor.fromInt(0xFF9AA4AE);
-    const bandText = PdfColor.fromInt(0xFF5B6773);
-    const bandFontPt = 6.0;
     final bands = bandParts(data, arabic: arabic);
 
-    const mm = PdfPageFormat.mm;
     final fields = headerFields(recording: recording, data: data, patientName: patientName, arabic: arabic);
-
-    // One row of paper at a given scale, with its calibration pulse.
-    pw.Widget strip({
-      required int from,
-      required int to,
-      required double seconds,
-      required double mmPerSec,
-      required double mmPerMv,
-      required double heightMm,
-    }) {
-      final w = seconds * mmPerSec * mm;
-      final h = heightMm * mm;
-      final pulseW = 0.2 * mmPerSec * mm + 4 * mm;
-
-      void grid(PdfGraphics g, PdfPoint size) {
-        for (var i = 0; i * mm <= size.x + 0.01; i++) {
-          g
-            ..setStrokeColor(i % 5 == 0 ? major : minor)
-            ..setLineWidth(i % 5 == 0 ? 0.6 : 0.25)
-            ..moveTo(i * mm, 0)
-            ..lineTo(i * mm, size.y)
-            ..strokePath();
-        }
-        for (var j = 0; j * mm <= size.y + 0.01; j++) {
-          g
-            ..setStrokeColor(j % 5 == 0 ? major : minor)
-            ..setLineWidth(j % 5 == 0 ? 0.6 : 0.25)
-            ..moveTo(0, j * mm)
-            ..lineTo(size.x, j * mm)
-            ..strokePath();
-        }
-      }
-
-      final pulse = pw.CustomPaint(
-        size: PdfPoint(pulseW, h),
-        painter: (g, size) {
-          grid(g, size);
-          // PDF y grows upwards
-          final base = heightMm * EcgScale.baselineAt * mm;
-          final top = base + EcgScale.pulseHeightMm(mmPerMv) * mm; // 1 mV
-          final x0 = 2 * mm;
-          final x1 = x0 + 0.2 * mmPerSec * mm; // 0.2 s wide
-          g
-            ..setStrokeColor(PdfColors.black)
-            ..setLineWidth(0.8)
-            ..moveTo(0, base)
-            ..lineTo(x0, base)
-            ..lineTo(x0, top)
-            ..lineTo(x1, top)
-            ..lineTo(x1, base)
-            ..lineTo(size.x, base)
-            ..strokePath();
-        },
-      );
-
-      final perRow = seconds * data.sampleRateHz;
-      final rowBands = EcgScale.bands(data, from, to);
-      double bandX(Band b) => (b.first - from) / perRow * w;
-      double bandW(Band b) => (b.last + 1 - b.first) / perRow * w;
-
-      final trace = pw.CustomPaint(
-        size: PdfPoint(w, h),
-        painter: (g, size) {
-          grid(g, size);
-          if (to <= from) return;
-          // under the trace: a light grey band where there is no signal or
-          // a lead was off
-          for (final b in rowBands) {
-            g
-              ..setFillColor(b.kind == BandKind.noSignal ? noSignalBand : leadOffBand)
-              ..drawRect(bandX(b), 0, bandW(b), size.y)
-              ..fillPath();
-          }
-          final baseMv = EcgScale.baseline(data, from, to);
-          double xOf(num k) => (k - from) / perRow * size.x;
-          double yOf(int k) =>
-              EcgScale.drawnY(
-                  EcgScale.sampleY(mv: data.mvAt(k), baselineMv: baseMv, mmPerMv: mmPerMv, rowMm: heightMm),
-                  heightMm) *
-              mm;
-          // the trace breaks where samples are missing, and is grey where
-          // a lead was off; a run right after another joins it
-          for (final r in EcgScale.traceRuns(data, from, to)) {
-            g
-              ..setStrokeColor(r.leadOff ? leadOffTrace : PdfColors.black)
-              ..setLineWidth(0.8);
-            final joined = r.first > from && !data.isMissing(r.first - 1);
-            final start = joined ? r.first - 1 : r.first;
-            g.moveTo(xOf(start), yOf(start));
-            for (var k = start + 1; k <= r.last; k++) {
-              g.lineTo(xOf(k), yOf(k));
-            }
-            if (r.first == r.last && !joined) g.lineTo(xOf(r.first) + 0.3, yOf(r.first));
-            g.strokePath();
-          }
-
-          // a short red tick at the edge for each run drawn on it
-          final runs = EcgScale.cutRuns(
-              data: data, from: from, to: to, baselineMv: baseMv, mmPerMv: mmPerMv, rowMm: heightMm);
-          if (runs.isEmpty) return;
-          g
-            ..setStrokeColor(tickRed)
-            ..setLineWidth(1.4);
-          for (final r in runs) {
-            final x = xOf((r.first + r.last) / 2);
-            final edge = r.edge == RowEdge.top ? size.y : 0.0;
-            final inward = r.edge == RowEdge.top ? -2.5 * mm : 2.5 * mm;
-            g
-              ..moveTo(x, edge)
-              ..lineTo(x, edge + inward)
-              ..strokePath();
-          }
-        },
-      );
-
-      // a band's label, only where the band is wide enough for it
-      final labels = [
-        for (final b in rowBands)
-          if (bandW(b) >= EcgScale.labelWidth(bandLabel(b.kind, arabic: arabic), bandFontPt))
-            pw.Positioned(
-              left: bandX(b),
-              top: 1.5,
-              child: pw.SizedBox(
-                width: bandW(b),
-                child: pw.Directionality(
-                  textDirection: arabic ? pw.TextDirection.rtl : pw.TextDirection.ltr,
-                  child: pw.Text(bandLabel(b.kind, arabic: arabic),
-                      textAlign: pw.TextAlign.center,
-                      style: const pw.TextStyle(fontSize: bandFontPt, color: bandText)),
-                ),
-              ),
-            ),
-      ];
-
-      return pw.Row(children: [
-        pulse,
-        labels.isEmpty ? trace : pw.Stack(children: [trace, ...labels]),
-      ]);
-    }
 
     pw.Widget header(List<PdfPiece> scale) => pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -710,7 +717,9 @@ class RecordingPdf {
               for (var r = first; r < last; r++) ...[
                 rowWithLabel(
                   r * seconds,
-                  strip(
+                  paperRow(
+                    data: data,
+                    arabic: arabic,
                     from: r * perRow,
                     to: ((r + 1) * perRow).clamp(0, data.samples.length),
                     seconds: seconds,

@@ -2,17 +2,25 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 
+import '../l10n/alert_strings.dart';
+import '../services/ai_report_data.dart';
+import '../services/ecg_capture.dart';
+import '../services/history_data.dart';
 import '../services/report_data.dart';
 import '../services/report_pdf.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/open_screen.dart';
 import '../widgets/trend_chart.dart';
+import 'history_screen.dart' show RecordingScreen;
 
 /// Reports: pick a period (3 days, week, month, or custom), see the numbers
 /// and trends for it, and export them as a PDF to share with a doctor.
 ///
 /// Three days or less are shown hour by hour, longer periods day by day.
-/// Everything comes from the hourly and daily summaries; nothing here reads
-/// raw ECG.
+/// The numbers and trends come from the hourly and daily summaries. Under
+/// them, the AI's rhythm analysis of the wears that overlap the period
+/// (AiReportRepository), with one example strip per kind of finding, opened
+/// read-only; the PDF carries the same.
 class ReportsScreen extends StatefulWidget {
   ReportsScreen({
     super.key,
@@ -20,7 +28,12 @@ class ReportsScreen extends StatefulWidget {
     required this.fullName,
     this.patientId,
     ReportRepository? repository,
-  }) : repository = repository ?? ReportRepository();
+    AiReportRepository? aiRepository,
+    HistoryRepository? history,
+    this.now,
+  })  : repository = repository ?? ReportRepository(),
+        aiRepository = aiRepository ?? AiReportRepository(),
+        history = history ?? HistoryRepository();
 
   final bool isArabic;
   final String fullName;
@@ -30,14 +43,24 @@ class ReportsScreen extends StatefulWidget {
   final String? patientId;
   final ReportRepository repository;
 
+  /// The AI's reports of the wears, and their example strips.
+  final AiReportRepository aiRepository;
+
+  /// Opens and downloads the example strips.
+  final HistoryRepository history;
+
+  /// Today, for the periods; the clock when null. Set by the tests.
+  final DateTime? now;
+
   @override
   State<ReportsScreen> createState() => _ReportsScreenState();
 }
 
 class _ReportsScreenState extends State<ReportsScreen> {
   ReportRange _range = ReportRange.week;
-  late ReportPeriod _period = ReportPeriod.of(_range);
+  late ReportPeriod _period = ReportPeriod.of(_range, now: widget.now);
   Future<ReportSummary>? _future;
+  Future<AiWearLoad>? _aiFuture;
   bool _exporting = false;
 
   _T get t => _T(widget.isArabic);
@@ -46,18 +69,28 @@ class _ReportsScreenState extends State<ReportsScreen> {
   void initState() {
     super.initState();
     _future = _fetch();
+    _aiFuture = _fetchAi();
   }
 
+  String? get _uid => widget.patientId ?? FirebaseAuth.instance.currentUser?.uid;
+
   Future<ReportSummary>? _fetch() {
-    final uid = widget.patientId ?? FirebaseAuth.instance.currentUser?.uid;
+    final uid = _uid;
     if (uid == null) return null;
     return widget.repository.load(uid, _period);
+  }
+
+  Future<AiWearLoad>? _fetchAi() {
+    final uid = _uid;
+    if (uid == null) return null;
+    return widget.aiRepository.load(uid, _period);
   }
 
   void _load() {
     // block body: an arrow here would hand setState the Future it assigns
     setState(() {
       _future = _fetch();
+      _aiFuture = _fetchAi();
     });
   }
 
@@ -65,7 +98,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     if (r != ReportRange.custom) {
       setState(() {
         _range = r;
-        _period = ReportPeriod.of(r);
+        _period = ReportPeriod.of(r, now: widget.now);
       });
       _load();
       return;
@@ -94,10 +127,33 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Future<void> _export(ReportSummary s) async {
     setState(() => _exporting = true);
     try {
+      // the analysis: a failure to load it is said in the PDF, and an
+      // example strip that cannot be downloaded is drawn as its title alone
+      AiPeriodReport? ai;
+      var aiFailed = false;
+      try {
+        final load = await _aiFuture;
+        if (load != null) {
+          ai = AiPeriodReport.of(load.wears, unreadable: load.unreadable, strips: load.strips);
+        }
+      } catch (_) {
+        aiFailed = true;
+      }
+      final strips = <String, EcgRecordingData?>{};
+      for (final MapEntry(key: kind, value: rec) in ai?.strips.entries ?? const <MapEntry<String, Recording>>[]) {
+        try {
+          strips[kind] = await widget.history.load(rec);
+        } catch (_) {
+          strips[kind] = null;
+        }
+      }
       final bytes = await ReportPdf.build(
         summary: s,
         patientName: widget.fullName,
         arabic: widget.isArabic,
+        ai: ai,
+        aiFailed: aiFailed,
+        stripData: strips,
       );
       final name = 'munji-report-${Riyadh.dayKey(s.period.first)}-${Riyadh.dayKey(s.period.last)}.pdf';
       await Printing.sharePdf(bytes: bytes, filename: name);
@@ -171,8 +227,19 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   }
                   if (snap.hasError) return _message(Icons.cloud_off_rounded, t.loadFailed);
                   final s = snap.data!;
-                  if (s.isEmpty) return _message(Icons.insights_rounded, t.empty);
-                  return _content(s);
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (s.isEmpty)
+                        _message(Icons.insights_rounded, t.empty)
+                      else
+                        _content(s),
+                      const SizedBox(height: MunjiSpace.lg),
+                      _aiSection(),
+                      const SizedBox(height: MunjiSpace.xl),
+                      _exportArea(s),
+                    ],
+                  );
                 },
               ),
             ],
@@ -330,22 +397,193 @@ class _ReportsScreenState extends State<ReportsScreen> {
             xLabels: _xLabels(s),
           ),
         ),
-        const SizedBox(height: MunjiSpace.xl),
-
-        // ── export ──
-        ElevatedButton.icon(
-          onPressed: _exporting ? null : () => _export(s),
-          icon: _exporting
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-              : const Icon(Icons.picture_as_pdf_rounded),
-          label: Text(t.export),
-        ),
-        const SizedBox(height: MunjiSpace.md),
-        Text(t.disclaimer, style: MunjiText.small.copyWith(fontSize: 11.5)),
       ],
+    );
+  }
+
+  /// The export button and the disclaimer. With no summary data, the button
+  /// is there only when the period has an analysis to export.
+  Widget _exportArea(ReportSummary s) {
+    Widget area() => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ElevatedButton.icon(
+              onPressed: _exporting ? null : () => _export(s),
+              icon: _exporting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.picture_as_pdf_rounded),
+              label: Text(t.export),
+            ),
+            const SizedBox(height: MunjiSpace.md),
+            Text(t.disclaimer, style: MunjiText.small.copyWith(fontSize: 11.5)),
+          ],
+        );
+    if (!s.isEmpty) return area();
+    return FutureBuilder<AiWearLoad>(
+      future: _aiFuture,
+      builder: (context, snap) =>
+          (snap.data?.wears.isNotEmpty ?? false) ? area() : const SizedBox.shrink(),
+    );
+  }
+
+  // ── the AI's rhythm analysis ──
+
+  Widget _aiSection() {
+    return Container(
+      key: const Key('ai-section'),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: MunjiColors.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0x1A00537A)),
+      ),
+      child: FutureBuilder<AiWearLoad>(
+        future: _aiFuture,
+        builder: (context, snap) {
+          final head = Text(t.aiTitle, style: MunjiText.label);
+          if (snap.connectionState != ConnectionState.done) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              head,
+              const Padding(
+                padding: EdgeInsets.all(MunjiSpace.md),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            ]);
+          }
+          if (snap.hasError || snap.data == null) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              head,
+              const SizedBox(height: MunjiSpace.sm),
+              Text(t.aiLoadFailed, style: MunjiText.body),
+            ]);
+          }
+          final load = snap.data!;
+          final r = AiPeriodReport.of(load.wears, unreadable: load.unreadable, strips: load.strips);
+          return _aiBody(head, r);
+        },
+      ),
+    );
+  }
+
+  Widget _aiBody(Widget head, AiPeriodReport r) {
+    final small = MunjiText.small.copyWith(fontSize: 12.5, color: MunjiColors.slate);
+    Widget line(String text, {Key? key, TextStyle? style}) => Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(text, key: key, style: style ?? small),
+        );
+    Widget sub(String text) => Padding(
+          padding: const EdgeInsets.only(top: MunjiSpace.md, bottom: 4),
+          child: Text(text, style: MunjiText.label.copyWith(fontSize: 14)),
+        );
+
+    if (r.isEmpty) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        head,
+        const SizedBox(height: MunjiSpace.sm),
+        Text(t.aiEmpty, key: const Key('ai-empty'), style: MunjiText.body),
+        if (r.unreadable > 0) line(t.unreadable(r.unreadable)),
+        const SizedBox(height: MunjiSpace.md),
+        Text(t.aiNote, style: MunjiText.small.copyWith(fontSize: 11.5)),
+      ]);
+    }
+
+    final rows = <(String, String)>[
+      (t.pvc, t.summed(r.pvc)),
+      (t.pvcBurden, t.burden(r.burden, r.burdenUnknown)),
+      (t.highestDay, t.burden(r.highestDay, 0)),
+      (t.peakHour, t.burden(r.peakHour, 0)),
+      (t.couplets, t.summed(r.couplets)),
+      (t.triplets, t.summed(r.triplets)),
+      (t.nsvt, t.nsvtValue(r)),
+      if (r.sustainedVt > 0) (t.sustainedVt, '${r.sustainedVt}'),
+      (t.bigeminy, t.summed(r.bigeminy)),
+      (t.trigeminy, t.summed(r.trigeminy)),
+      (t.pac, t.summed(r.pac)),
+      (t.af, t.afValue(r)),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        head,
+        line(t.covered(r), key: const Key('ai-covered'), style: small.copyWith(color: MunjiColors.ink)),
+        for (final w in r.inProgress) line(t.wearInProgress(w.end)),
+        for (final w in r.stopped) line(t.wearError(w.end)),
+        if (r.unreadable > 0) line(t.unreadable(r.unreadable)),
+        line(t.hoursAnalysed(r), key: const Key('ai-hours'), style: small.copyWith(color: MunjiColors.ink)),
+        const SizedBox(height: MunjiSpace.sm),
+        for (final (label, value) in rows)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: Text(label, style: small)),
+                const SizedBox(width: MunjiSpace.sm),
+                Text(value,
+                    key: Key('ai-row-$label'),
+                    style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: MunjiColors.ink,
+                        fontFeatures: [FontFeature.tabularFigures()])),
+              ],
+            ),
+          ),
+        sub(t.alerts),
+        if (r.alerts.isEmpty) line(t.noAlerts),
+        for (final a in r.alerts) line(t.alertLine(a), key: const Key('ai-alert')),
+        sub(t.examples),
+        for (final kind in exampleKinds) _stripRow(r, kind),
+        if (r.smallSignal || r.baselineWide) sub(t.signalNotes),
+        if (r.smallSignal) line(t.smallSignalNote, key: const Key('ai-small-signal')),
+        if (r.baselineWide) line(t.baselineWideNote, key: const Key('ai-baseline-wide')),
+        const SizedBox(height: MunjiSpace.md),
+        Text(t.aiNote, key: const Key('ai-note'), style: MunjiText.small.copyWith(fontSize: 11.5)),
+      ],
+    );
+  }
+
+  Widget _stripRow(AiPeriodReport r, String kind) {
+    final state = r.stripState(kind);
+    final rec = r.strips[kind];
+    final label = Text(t.stripKind(kind), style: MunjiText.small.copyWith(fontSize: 12.5, color: MunjiColors.slate));
+    if (state != StripState.ready || rec == null) {
+      return Padding(
+        key: Key('strip-$kind'),
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(children: [
+          Expanded(child: label),
+          Text(state == StripState.none ? t.stripNone : t.stripNotYet,
+              style: MunjiText.small.copyWith(fontSize: 12.5)),
+        ]),
+      );
+    }
+    return InkWell(
+      key: Key('strip-$kind'),
+      onTap: () => openScreen<void>(
+        context,
+        (_) => RecordingScreen(
+          recording: rec,
+          isArabic: widget.isArabic,
+          fullName: widget.fullName,
+          repository: widget.history,
+          readOnly: true,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(children: [
+          Expanded(child: label),
+          Text(t.when(rec.startedAt),
+              style: MunjiText.small.copyWith(fontSize: 12.5, color: MunjiColors.blue, fontWeight: FontWeight.w700)),
+          const SizedBox(width: 4),
+          const Icon(Icons.chevron_right_rounded, size: 18, color: MunjiColors.blue),
+        ]),
+      ),
     );
   }
 
@@ -534,4 +772,133 @@ class _T {
   String get disclaimer => ar
       ? 'للمتابعة فقط، وليس تشخيصًا طبيًا. شارك التقرير مع طبيبك لتفسيره.'
       : 'For monitoring only, not a diagnosis. Share the report with your doctor to interpret it.';
+
+  // the AI's rhythm analysis (D1). Medical terms stay in English, with a
+  // short Arabic word beside each in Arabic.
+
+  String hm(DateTime t) {
+    final r = t.toUtc().add(Riyadh.offset);
+    return '${r.hour.toString().padLeft(2, '0')}:${r.minute.toString().padLeft(2, '0')}';
+  }
+
+  /// A wall time in Riyadh: '20 ديسمبر 08:00'.
+  String when(DateTime t) => '${short(Riyadh.dateOf(t))} ${hm(t)}';
+
+  String get aiTitle => ar ? 'تحليل النظم الآلي' : 'Automated rhythm analysis';
+  String get aiEmpty => ar ? 'ما فيه تحليل في هذي الفترة' : 'No analysis in this period';
+  String get aiLoadFailed => ar ? 'تعذّر تحميل التحليل.' : 'Could not load the analysis.';
+  String get aiNote => ar
+      ? 'هذا التحليل آلي ولم يراجعه فني تخطيط قلب. للمراقبة فقط، وليس تشخيصًا.'
+      : 'Automated analysis, not reviewed by an ECG technician. For monitoring only, not a diagnosis.';
+
+  String covered(AiPeriodReport r) {
+    final tail = r.lastInProgress ? (ar ? '، مستمرة' : ', in progress') : '';
+    return ar
+        ? 'الوقت المشمول: من ${when(r.from!)} إلى ${when(r.to!)}$tail'
+        : 'Time covered: ${when(r.from!)} to ${when(r.to!)}$tail';
+  }
+
+  String wearInProgress(DateTime at) => ar
+      ? 'لبسة مستمرة، التحليل لين ${when(at)}'
+      : 'A wear in progress, analysed up to ${when(at)}';
+  String wearError(DateTime at) => ar
+      ? 'توقف التحليل بخطأ ${when(at)}، والعدّ لين هذا الوقت محسوب'
+      : 'The analysis stopped with an error at ${when(at)}; its counts up to then are included';
+
+  String unreadable(int n) {
+    if (!ar) return n == 1 ? 'One wear could not be read' : '$n wears could not be read';
+    if (n == 1) return 'تعذر قراءة لبسة واحدة';
+    if (n == 2) return 'تعذر قراءة لبستين';
+    return n <= 10 ? 'تعذر قراءة $n لبسات' : 'تعذر قراءة $n لبسة';
+  }
+
+  String _num(num v) => v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1);
+
+  String _unknown(int n) => n == 0
+      ? ''
+      : (ar ? ' (غير معروف في ${n == 1 ? 'لبسة واحدة' : '$n لبسات'})' : ' (not known in $n ${n == 1 ? 'wear' : 'wears'})');
+
+  String hoursAnalysed(AiPeriodReport r) {
+    final unknown = r.hoursAnalysed.unknown > r.hoursMonitored.unknown
+        ? r.hoursAnalysed.unknown
+        : r.hoursMonitored.unknown;
+    return ar
+        ? 'الساعات المحللة: ${_num(r.hoursAnalysed.value)} من ${_num(r.hoursMonitored.value)}${_unknown(unknown)}'
+        : 'Hours analysed: ${_num(r.hoursAnalysed.value)} of ${_num(r.hoursMonitored.value)}${_unknown(unknown)}';
+  }
+
+  String summed(Summed s) => '${_num(s.value)}${_unknown(s.unknown)}';
+
+  /// '9.3% ≥5%', or '—' with no beats.
+  String burden(Burden? b, int unknown) {
+    if (b == null) return '—${_unknown(unknown)}';
+    final mark = b.mark;
+    return '${b.percent}%${mark == null ? '' : '  $mark'}${_unknown(unknown)}';
+  }
+
+  String nsvtValue(AiPeriodReport r) {
+    final parts = [
+      summed(r.nsvt),
+      if (r.nsvtLongestBeats != null) ar ? 'أطول ${r.nsvtLongestBeats} ضربات' : 'longest ${r.nsvtLongestBeats} beats',
+      if (r.nsvtFastestBpm != null) ar ? 'أسرع ${_num(r.nsvtFastestBpm!.round())} bpm' : 'fastest ${_num(r.nsvtFastestBpm!.round())} bpm',
+    ];
+    return parts.join(' · ');
+  }
+
+  String afValue(AiPeriodReport r) {
+    final pct = AiPeriodReport.percent(r.afBurden);
+    final min = '${_num(r.afMinutes.value.round())} ${ar ? 'دقيقة' : 'min'}${_unknown(r.afMinutes.unknown)}';
+    return '${pct == null ? '—' : '$pct%'}${_unknown(r.afUnknown)} · $min';
+  }
+
+  String get pvc => ar ? 'PVC (ضربات بطينية مبكرة)' : 'PVC';
+  String get pvcBurden => ar ? 'PVC burden (نسبة الضربات البطينية)' : 'PVC burden';
+  String get highestDay => ar ? 'أعلى يوم' : 'Highest day';
+  String get peakHour => ar ? 'أعلى ساعة' : 'Peak hour';
+  String get couplets => ar ? 'Couplets (ضربتين متتاليتين)' : 'Couplets';
+  String get triplets => ar ? 'Triplets (ثلاث ضربات متتالية)' : 'Triplets';
+  String get nsvt => ar ? 'NSVT (تسرّع بطيني قصير)' : 'NSVT';
+  String get sustainedVt => ar ? 'Sustained VT (تسرّع بطيني 30 ثانية أو أكثر)' : 'Sustained VT (30 s or more)';
+  String get bigeminy => ar ? 'Bigeminy (نوبات تناوب ثنائي)' : 'Bigeminy episodes';
+  String get trigeminy => ar ? 'Trigeminy (نوبات تناوب ثلاثي)' : 'Trigeminy episodes';
+  String get pac => ar ? 'PAC (ضربات أذينية مبكرة)' : 'PAC';
+  String get af => ar ? 'AF/AFL (رجفان أو رفرفة أذينية)' : 'AF/AFL';
+
+  String get alerts => ar ? 'التنبيهات' : 'Alerts';
+  String get noAlerts => ar ? 'لا توجد تنبيهات' : 'No alerts';
+
+  /// '20 ديسمبر 20:00 · توقف قصير في النبض (pause)': AlertStrings' name and
+  /// the kind code, as the recording PDF titles an alert strip.
+  String alertLine(AiAlertRow a) {
+    final tier = alertKinds[a.kind]?.tier ?? _tierOfSeverity(a.severity);
+    return '${when(a.at)} · ${AlertStrings(ar).forPatient(a.kind, tier)} (${a.kind})';
+  }
+
+  static AlertTier _tierOfSeverity(String s) => switch (s) {
+        'critical' => AlertTier.emergent,
+        'warning' => AlertTier.urgent,
+        _ => AlertTier.tech,
+      };
+
+  String get examples => ar ? 'مقاطع نموذجية' : 'Example strips';
+  String get stripNone => ar ? 'لا يوجد' : 'None';
+  String get stripNotYet => ar ? 'المقطع لسا ما وصل' : 'Strip not received yet';
+  String stripKind(String kind) => switch (kind) {
+        'PVC' => pvc,
+        'PAC' => pac,
+        'couplet' => ar ? 'Couplet (ضربتين متتاليتين)' : 'Couplet',
+        'triplet' => ar ? 'Triplet (ثلاث ضربات متتالية)' : 'Triplet',
+        'NSVT' => nsvt,
+        'bigeminy' => ar ? 'Bigeminy (تناوب ثنائي)' : 'Bigeminy',
+        'trigeminy' => ar ? 'Trigeminy (تناوب ثلاثي)' : 'Trigeminy',
+        _ => kind,
+      };
+
+  String get signalNotes => ar ? 'ملاحظات على الإشارة' : 'Signal notes';
+  String get smallSignalNote => ar
+      ? 'الإشارة صغيرة في جزء من التسجيل، والعدّ قد يكون أقل دقة'
+      : 'The signal was small in part of the recording, so the counts may be less accurate';
+  String get baselineWideNote => ar
+      ? 'شكل النبض الأساسي عريض، وعدّ الضربات البطينية قد يكون أقل دقة'
+      : 'The usual beat is wide, so the count of ventricular beats may be less accurate';
 }
