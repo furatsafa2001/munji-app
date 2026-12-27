@@ -121,4 +121,13 @@ class DS {
   String get forget => _('نسيان', 'Forget');
 
   String stepOf(int n) => _('الخطوة $n من 3', 'Step $n of 3');
+
+  // setup's way out
+  String get leaveSetup => _('الخروج من الإعداد', 'Leave setup');
+  String get leaveSetupBody => _(
+      'لا يمكن لمنجي المراقبة قبل توصيل الجهاز. يمكنك الرجوع لصفحة الدخول، أو حذف الحساب إن اخترت نوع الحساب الخطأ.',
+      'Munji cannot monitor until the device is connected. You can go back to sign in, or delete the account if you picked the wrong account type.');
+  String get backToSignIn => _('رجوع لصفحة الدخول', 'Back to sign in');
+  String get deleteAndStartOver =>
+      _('حذف الحساب والبدء من جديد', 'Delete the account and start over');
 }

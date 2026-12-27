@@ -205,9 +205,34 @@ class AlertStrings {
           'you are fine. If you feel anything, press Emergency.');
   String get done => _('رجوع', 'Back');
 
+  // ------------------------------------------- the patient's past alerts
+
+  String get myPastAlerts => _('تنبيهاتي السابقة', 'My past alerts');
+  String get myPastAlertsSub =>
+      _('وش صار في كل تنبيه', 'What happened at each alert');
+  String get noPastAlerts =>
+      _('ما عندك تنبيهات سابقة', 'You have no past alerts');
+  String get pastAlert => _('تنبيه سابق', 'Past alert');
+  String get youSaidFine => _('قلت إنك بخير', 'You said you were fine');
+  String tookYourAlert(String name, DateTime? at) {
+    final time = at == null ? '' : ' ${when(at)}';
+    return _('${_someone(name)} استلم التنبيه$time',
+        '${_someone(name)} took it$time');
+  }
+
+  String get askingYou => _('ننتظر جوابك', 'Waiting for your answer');
+  String get nobodyTookYours =>
+      _('ما استلمه أحد من مرافقيك', 'None of your caregivers took it');
+
   // -------------------------------------------------------- the caregiver
 
   String get title => _('التنبيهات', 'Alerts');
+
+  /// One patient's list, from that patient's screen.
+  String alertsOf(String firstName) =>
+      _('تنبيهات ${patientOr(firstName)}', 'Alerts: ${patientOr(firstName)}');
+  String get patientAlertsSub =>
+      _('تنبيهاته، الأحدث أولًا', 'Their alerts, newest first');
   String get open => _('مفتوحة', 'Open');
   String get earlier => _('سابقة', 'Earlier');
   String get none => _('ما فيه تنبيهات', 'No alerts');

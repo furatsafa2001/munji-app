@@ -6,18 +6,23 @@ import 'package:permission_handler/permission_handler.dart' show openAppSettings
 
 import '../l10n/device_strings.dart';
 import '../services/background_monitor.dart';
+import '../services/account_service.dart';
 import '../services/device_config.dart';
 import '../services/device_service.dart';
 import '../services/real_device_service.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/delete_account_dialog.dart';
+import '../widgets/open_screen.dart';
 import '../widgets/pairing_orb.dart';
 import 'live_readings_screen.dart';
 
 /// Why this screen exists twice.
 ///
-/// [setup] runs once, straight after sign-up. There is no way back — Munji
-/// cannot monitor anything until the device is paired, so offering a back
-/// button would just produce accounts that do nothing.
+/// [setup] runs once, straight after sign-up. Munji cannot monitor anything
+/// until the device is paired, so setup never leads on to the app without
+/// it. Its back arrow (and Android's back button) asks instead: back to
+/// sign in (signed out), delete the account and start over (for someone
+/// who picked the wrong role), or stay.
 ///
 /// [settings] is the page reached from Profile → Devices. Because the device
 /// is worn and stays connected, this is almost always a *status* page, not a
@@ -31,6 +36,8 @@ class DeviceScreen extends StatefulWidget {
     required this.isArabic,
     this.mode = DeviceScreenMode.settings,
     this.onDone,
+    this.account,
+    this.deleteDialog,
   });
 
   final bool isArabic;
@@ -38,6 +45,14 @@ class DeviceScreen extends StatefulWidget {
 
   /// Called when setup finishes. Send the user to the dashboard here.
   final VoidCallback? onDone;
+
+  /// Signs out and deletes, from setup's way out; AccountService() when
+  /// null. For tests.
+  final AccountService? account;
+
+  /// The delete dialog of setup's way out; the app's own when null. For
+  /// tests.
+  final Widget Function(AccountService account)? deleteDialog;
 
   @override
   State<DeviceScreen> createState() => _DeviceScreenState();
@@ -49,6 +64,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
   Timer? _clock;
   late DeviceState _state;
   bool _pressed = false;
+  bool _askingLeave = false;
+  late final AccountService _account = widget.account ?? AccountService();
 
   @override
   void initState() {
@@ -73,6 +90,67 @@ class _DeviceScreenState extends State<DeviceScreen> {
     _sub?.cancel();
     _clock?.cancel();
     super.dispose();
+  }
+
+  /// Setup's way out: back to sign in, delete the account, or stay.
+  Future<void> _askLeave() async {
+    if (_askingLeave) return; // the arrow and Android's back are one dialog
+    _askingLeave = true;
+    final t = DS(widget.isArabic);
+    final nav = Navigator.of(context, rootNavigator: true);
+    final choice = await showDialog<_Leave>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        title: Text(t.leaveSetup, style: MunjiText.h3),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(t.leaveSetupBody, style: MunjiText.small),
+            const SizedBox(height: 20),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(ctx, _Leave.signIn),
+              style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+              child: Text(t.backToSignIn, textAlign: TextAlign.center),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, _Leave.delete),
+              style: TextButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  foregroundColor: MunjiColors.red),
+              child: Text(t.deleteAndStartOver, textAlign: TextAlign.center),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+              child: Text(t.cancel),
+            ),
+          ],
+        ),
+      ),
+    );
+    _askingLeave = false;
+    if (!mounted) return;
+    switch (choice) {
+      case _Leave.signIn:
+        await _account.signOut();
+      case _Leave.delete:
+        final deleted = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) =>
+              widget.deleteDialog?.call(_account) ??
+              DeleteAccountDialog(
+                  isArabic: widget.isArabic, isPatient: true, service: _account),
+        );
+        if (deleted != true) return;
+      case null:
+        return;
+    }
+    // main.dart's auth stream shows sign-in from the root route.
+    nav.popUntil((r) => r.isFirst);
   }
 
   void _toast(String msg) {
@@ -254,133 +332,144 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final label = _buttonLabel(t);
     final isSetup = widget.mode == DeviceScreenMode.setup;
 
-    return Scaffold(
-      body: Container(
-        // Full-bleed white → soft grey. No cards on this screen: the device
-        // is the only object, the words sit under it, the action sits at the foot.
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0xFFFFFFFF), Color(0xFFFAFBFC), Color(0xFFF6F8F9)],
-            stops: [0.0, 0.52, 1.0],
+    return PopScope(
+      // Setup: Android's back asks, as the arrow does, and never closes the
+      // app. Settings: back as usual.
+      canPop: !isSetup,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && isSetup) _askLeave();
+      },
+      child: Scaffold(
+        body: Container(
+          // Full-bleed white → soft grey. No cards on this screen: the device
+          // is the only object, the words sit under it, the action sits at the foot.
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFFFFFFFF), Color(0xFFFAFBFC), Color(0xFFF6F8F9)],
+              stops: [0.0, 0.52, 1.0],
+            ),
           ),
-        ),
-        child: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-                horizontal: (w * 0.07).clamp(20, 28), vertical: 16),
-            child: Column(
-              children: [
-                // back button, setup has none on purpose
-                SizedBox(
-                  height: 38,
-                  child: Row(
-                    children: [
-                      if (!isSetup)
+          child: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                  horizontal: (w * 0.07).clamp(20, 28), vertical: 16),
+              child: Column(
+                children: [
+                  // back: in setup it asks (back to sign in, delete the
+                  // account, or stay), since setup never leads to the app
+                  // without a paired device
+                  SizedBox(
+                    height: 38,
+                    child: Row(
+                      children: [
                         _IconButton(
                           icon: Icons.arrow_back_ios_new_rounded,
-                          onTap: () => Navigator.maybePop(context),
+                          onTap: isSetup
+                              ? _askLeave
+                              : () => Navigator.maybePop(context),
                         ),
-                      const Spacer(),
-                      if (_state.phase == DevicePhase.idle ||
-                          _state.phase == DevicePhase.scanning)
-                        _IconButton(
-                          icon: Icons.help_outline_rounded,
-                          onTap: () => _showHelp(t),
-                        ),
-                    ],
-                  ),
-                ),
-
-                // 1 · 2 · 3 — hidden once the device is simply up
-                if (!(widget.mode == DeviceScreenMode.settings &&
-                    _state.phase == DevicePhase.connected))
-                  _StepDots(step: _step),
-
-                // the stage
-                Expanded(
-                  child: Center(
-                    child: PairingOrb(stage: _orbStage, width: w),
-                  ),
-                ),
-
-                // the words
-                _Words(
-                  key: ValueKey(_state.phase),
-                  lead: _lead(t),
-                  sub: _subText(t),
-                  showDots: _state.phase == DevicePhase.scanning ||
-                      _state.phase == DevicePhase.reconnecting,
-                  width: w,
-                ),
-
-                // live figures — only worth showing when there is a live link
-                if (_state.phase == DevicePhase.connected &&
-                    widget.mode == DeviceScreenMode.settings) ...[
-                  SizedBox(height: (w * 0.056).clamp(16, 22)),
-                  _StatsRow(state: _state, t: t),
-                ],
-
-                // the single action
-                SizedBox(height: (w * 0.056).clamp(16, 22)),
-                if (label != null)
-                  AnimatedScale(
-                    scale: _pressed ? 0.965 : 1,
-                    duration: const Duration(milliseconds: 180),
-                    curve: const Cubic(0.22, 1, 0.36, 1),
-                    child: Opacity(
-                      opacity: _buttonWaiting ? 0.55 : 1,
-                      child: SizedBox(
-                        width: double.infinity,
-                        height: (w * 0.17).clamp(48, 54),
-                        child: ElevatedButton(
-                          onPressed: _buttonWaiting ? null : _onTap,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: MunjiColors.blue,
-                            disabledBackgroundColor: MunjiColors.blue,
-                            foregroundColor: Colors.white,
-                            disabledForegroundColor: Colors.white,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                  (w * 0.05).clamp(14, 17)),
-                            ),
+                        const Spacer(),
+                        if (_state.phase == DevicePhase.idle ||
+                            _state.phase == DevicePhase.scanning)
+                          _IconButton(
+                            icon: Icons.help_outline_rounded,
+                            onTap: () => _showHelp(t),
                           ),
-                          child: Text(label,
-                              style: const TextStyle(
-                                  fontSize: 15, fontWeight: FontWeight.w800)),
+                      ],
+                    ),
+                  ),
+
+                  // 1 · 2 · 3 — hidden once the device is simply up
+                  if (!(widget.mode == DeviceScreenMode.settings &&
+                      _state.phase == DevicePhase.connected))
+                    _StepDots(step: _step),
+
+                  // the stage
+                  Expanded(
+                    child: Center(
+                      child: PairingOrb(stage: _orbStage, width: w),
+                    ),
+                  ),
+
+                  // the words
+                  _Words(
+                    key: ValueKey(_state.phase),
+                    lead: _lead(t),
+                    sub: _subText(t),
+                    showDots: _state.phase == DevicePhase.scanning ||
+                        _state.phase == DevicePhase.reconnecting,
+                    width: w,
+                  ),
+
+                  // live figures — only worth showing when there is a live link
+                  if (_state.phase == DevicePhase.connected &&
+                      widget.mode == DeviceScreenMode.settings) ...[
+                    SizedBox(height: (w * 0.056).clamp(16, 22)),
+                    _StatsRow(state: _state, t: t),
+                  ],
+
+                  // the single action
+                  SizedBox(height: (w * 0.056).clamp(16, 22)),
+                  if (label != null)
+                    AnimatedScale(
+                      scale: _pressed ? 0.965 : 1,
+                      duration: const Duration(milliseconds: 180),
+                      curve: const Cubic(0.22, 1, 0.36, 1),
+                      child: Opacity(
+                        opacity: _buttonWaiting ? 0.55 : 1,
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: (w * 0.17).clamp(48, 54),
+                          child: ElevatedButton(
+                            onPressed: _buttonWaiting ? null : _onTap,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: MunjiColors.blue,
+                              disabledBackgroundColor: MunjiColors.blue,
+                              foregroundColor: Colors.white,
+                              disabledForegroundColor: Colors.white,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                    (w * 0.05).clamp(14, 17)),
+                              ),
+                            ),
+                            child: Text(label,
+                                style: const TextStyle(
+                                    fontSize: 15, fontWeight: FontWeight.w800)),
+                          ),
                         ),
                       ),
+                    )
+                  else
+                    SizedBox(height: (w * 0.17).clamp(48, 54)),
+
+                  // Bench testing only, see DeviceConfig.showLiveReadings.
+                  if (_state.phase == DevicePhase.connected &&
+                      DeviceConfig.showLiveReadings &&
+                      _service is RealMunjiDeviceService)
+                    TextButton(
+                      onPressed: _openLiveReadings,
+                      child: Text(
+                        widget.isArabic ? 'القراءات المباشرة' : 'Live readings',
+                        style: MunjiText.label.copyWith(color: MunjiColors.blue),
+                      ),
                     ),
-                  )
-                else
-                  SizedBox(height: (w * 0.17).clamp(48, 54)),
 
-                // Bench testing only, see DeviceConfig.showLiveReadings.
-                if (_state.phase == DevicePhase.connected &&
-                    DeviceConfig.showLiveReadings &&
-                    _service is RealMunjiDeviceService)
-                  TextButton(
-                    onPressed: _openLiveReadings,
-                    child: Text(
-                      widget.isArabic ? 'القراءات المباشرة' : 'Live readings',
-                      style: MunjiText.label.copyWith(color: MunjiColors.blue),
+                  if (_state.paired &&
+                      widget.mode == DeviceScreenMode.settings &&
+                      _state.phase != DevicePhase.connecting)
+                    TextButton(
+                      onPressed: () => _confirmForget(t),
+                      child: Text(t.forgetDevice,
+                          style: MunjiText.small
+                              .copyWith(color: MunjiColors.muted)),
                     ),
-                  ),
 
-                if (_state.paired &&
-                    widget.mode == DeviceScreenMode.settings &&
-                    _state.phase != DevicePhase.connecting)
-                  TextButton(
-                    onPressed: () => _confirmForget(t),
-                    child: Text(t.forgetDevice,
-                        style: MunjiText.small
-                            .copyWith(color: MunjiColors.muted)),
-                  ),
-
-                if (kDebugMode) _DebugRow(service: _service),
-              ],
+                  if (kDebugMode) _DebugRow(service: _service),
+                ],
+              ),
             ),
           ),
         ),
@@ -391,12 +480,10 @@ class _DeviceScreenState extends State<DeviceScreen> {
   void _openLiveReadings() {
     final service = _service;
     if (service is! RealMunjiDeviceService) return;
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => LiveReadingsScreen(
-        service: service,
-        isArabic: widget.isArabic,
-      ),
-    ));
+    openScreen<void>(
+      context,
+      (_) => LiveReadingsScreen(service: service, isArabic: widget.isArabic),
+    );
   }
 
   void _showHelp(DS t) {
@@ -451,6 +538,9 @@ class _DeviceScreenState extends State<DeviceScreen> {
 }
 
 // ---------------------------------------------------------------- pieces
+
+/// Setup's way out.
+enum _Leave { signIn, delete }
 
 class _StepDots extends StatelessWidget {
   const _StepDots({required this.step});

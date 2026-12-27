@@ -12,23 +12,24 @@ import '../services/sos_call.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/munji_buttons.dart';
 import '../widgets/munji_widgets.dart';
+import '../widgets/open_screen.dart';
 import '../widgets/vitals.dart' show DetailHeader;
 import 'history_screen.dart' show RecordingScreen;
 import 'sos_screen.dart' show AmbulanceButton;
 
-Color _color(AlertTier tier) => switch (tier) {
+Color alertColor(AlertTier tier) => switch (tier) {
       AlertTier.emergent => MunjiColors.danger700,
       AlertTier.urgent => MunjiColors.warn700,
       AlertTier.tech => MunjiColors.slate,
     };
 
-(Color, Color) _surface(AlertTier tier) => switch (tier) {
+(Color, Color) alertSurface(AlertTier tier) => switch (tier) {
       AlertTier.emergent => (MunjiColors.danger50, MunjiColors.danger200),
       AlertTier.urgent => (MunjiColors.warn50, MunjiColors.warn200),
       AlertTier.tech => (MunjiColors.blue50, MunjiColors.blue100),
     };
 
-IconData _icon(AlertTier tier) => switch (tier) {
+IconData alertIcon(AlertTier tier) => switch (tier) {
       AlertTier.emergent => Icons.emergency_rounded,
       AlertTier.urgent => Icons.warning_amber_rounded,
       AlertTier.tech => Icons.sensors_off_rounded,
@@ -44,8 +45,33 @@ String _status(AlertEvent e, AlertStrings t, String uid, DateTime now) {
   return t.noAck;
 }
 
+/// Where an alert stands, for the patient: their answer, or whether a
+/// caregiver took it. The ambulance is its own line ([ambulanceLine]).
+String patientStatus(AlertEvent e, AlertStrings t) {
+  final ack = e.ack;
+  if (e.isPatientOk) return t.youSaidFine;
+  if (ack != null) return t.tookYourAlert(ack.byName, ack.at);
+  if (e.isAsking) return t.askingYou;
+  return t.nobodyTookYours;
+}
+
+/// "X called the ambulance", or null when nobody answered that question.
+/// The contract has no name in `ambulance`, only the id: a caregiver may
+/// not read another's. The one who took the alert is known by name.
+String? ambulanceLine(AlertEvent e, AlertStrings t, {String? uid}) {
+  final a = e.ambulance;
+  if (a == null) return null;
+  final name = a.byName.isNotEmpty
+      ? a.byName
+      : (e.ack?.by == a.by ? e.ack!.byName : '');
+  return t.ambulance(name, called: a.called, me: uid != null && a.by == uid);
+}
+
 /// The alerts of every linked patient, the open ones first. Also opens the
 /// alert a notification asked for ([openAlert]).
+///
+/// With [patientId], one patient's alerts only, opened from that patient's
+/// screen. That one has a back arrow and leaves notifications to the tab.
 class CaregiverAlertsScreen extends StatefulWidget {
   const CaregiverAlertsScreen({
     super.key,
@@ -56,9 +82,13 @@ class CaregiverAlertsScreen extends StatefulWidget {
     this.call = callAmbulance,
     this.now = DateTime.now,
     this.history,
+    this.patientId,
   });
 
   final bool isArabic;
+
+  /// Only this patient's alerts. Null on the Alerts tab: everyone's.
+  final String? patientId;
 
   /// The signed-in caregiver.
   final String uid;
@@ -97,13 +127,19 @@ class _CaregiverAlertsScreenState extends State<CaregiverAlertsScreen> {
     _listenLinks();
     // An alert becomes "nobody answered" by time alone.
     _tick = Timer.periodic(const Duration(seconds: 5), (_) => setState(() {}));
-    alertToOpen.addListener(_openAsked);
+    if (_tab) alertToOpen.addListener(_openAsked);
   }
+
+  /// The Alerts tab, not one patient's list: only the tab opens the alert
+  /// a notification asked for.
+  bool get _tab => widget.patientId == null;
 
   @override
   void dispose() {
-    alertToOpen.removeListener(_openAsked);
-    alertToOpen.value = null; // not for whoever signs in next
+    if (_tab) {
+      alertToOpen.removeListener(_openAsked);
+      alertToOpen.value = null; // not for whoever signs in next
+    }
     _tick?.cancel();
     _linkRetry?.cancel();
     _linkSub?.cancel();
@@ -123,8 +159,11 @@ class _CaregiverAlertsScreenState extends State<CaregiverAlertsScreen> {
         _links = links;
         _linksFailed = false;
       });
-      _follow({for (final l in links) l.patientId});
-      _openAsked();
+      _follow({
+        for (final l in links)
+          if (_tab || l.patientId == widget.patientId) l.patientId
+      });
+      if (_tab) _openAsked();
     }, onError: (Object e) {
       debugPrint('[alert] links: $e');
       setState(() => _linksFailed = true);
@@ -191,26 +230,39 @@ class _CaregiverAlertsScreenState extends State<CaregiverAlertsScreen> {
     });
   }
 
+  Widget _alert(String patientId, String eventId) => AlertScreen(
+        isArabic: widget.isArabic,
+        uid: widget.uid,
+        patientId: patientId,
+        eventId: eventId,
+        firstName: _name(patientId),
+        fullName: _fullName(patientId),
+        events: widget.events,
+        call: widget.call,
+        now: widget.now,
+        history: widget.history,
+      );
+
+  /// From a notification: always pushed, never taken for a double tap.
   void _open(String patientId, String eventId) =>
       Navigator.of(context, rootNavigator: true).push(MaterialPageRoute<void>(
-        builder: (_) => AlertScreen(
-          isArabic: widget.isArabic,
-          uid: widget.uid,
-          patientId: patientId,
-          eventId: eventId,
-          firstName: _name(patientId),
-          fullName: _fullName(patientId),
-          events: widget.events,
-          call: widget.call,
-          now: widget.now,
-          history: widget.history,
-        ),
+        builder: (_) => _alert(patientId, eventId),
       ));
+
+  /// From a tap: a quick double tap opens it once.
+  void _tapped(String patientId, String eventId) => openScreen<void>(
+        context,
+        (_) => _alert(patientId, eventId),
+        rootNavigator: true,
+      );
 
   @override
   Widget build(BuildContext context) {
     final now = widget.now();
-    final links = _links;
+    // On one patient's list, only that patient's link counts.
+    final links = _links
+        ?.where((l) => _tab || l.patientId == widget.patientId)
+        .toList();
     final all = [
       for (final list in _events.values)
         for (final e in list)
@@ -231,7 +283,10 @@ class _CaregiverAlertsScreenState extends State<CaregiverAlertsScreen> {
           padding: const EdgeInsets.fromLTRB(
               MunjiSpace.lg, MunjiSpace.md, MunjiSpace.lg, MunjiSpace.xxl),
           children: [
-            Text(t.title, style: MunjiText.h1),
+            if (_tab)
+              Text(t.title, style: MunjiText.h1)
+            else
+              DetailHeader(title: t.alertsOf(_name(widget.patientId!))),
             const SizedBox(height: MunjiSpace.lg),
             if (_linksFailed) ...[
               MunjiError(t.loadFailed),
@@ -277,7 +332,7 @@ class _CaregiverAlertsScreenState extends State<CaregiverAlertsScreen> {
           firstName: _name(e.patientId),
           status: e.isTech ? null : _status(e, t, widget.uid, now),
           open: e.isOpen(now),
-          onTap: e.isTech ? null : () => _open(e.patientId, e.eventId),
+          onTap: e.isTech ? null : () => _tapped(e.patientId, e.eventId),
         ),
       );
 }
@@ -304,8 +359,8 @@ class _AlertTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = event;
-    final color = _color(e.tier);
-    final (bg, border) = _surface(e.tier);
+    final color = alertColor(e.tier);
+    final (bg, border) = alertSurface(e.tier);
     final kind = t.forCaregiver(e.kind, e.tier, firstName);
     final status = this.status;
     return MunjiCard(
@@ -315,7 +370,7 @@ class _AlertTile extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(_icon(e.tier), color: color, size: 24),
+          Icon(alertIcon(e.tier), color: color, size: 24),
           const SizedBox(width: MunjiSpace.md),
           Expanded(
             child: Column(
@@ -346,6 +401,11 @@ class _AlertTile extends StatelessWidget {
 
 /// One alert: who, what and when, whether someone took it, and what the
 /// caregiver can do.
+///
+/// [forPatient]: the patient's own past alert, from "My past alerts". The
+/// same facts and the ECG, and nothing to do: no ambulance button, no
+/// "on my way", no ambulance question. A live alert is answered on the AI
+/// alert screen, not here.
 class AlertScreen extends StatefulWidget {
   const AlertScreen({
     super.key,
@@ -359,9 +419,11 @@ class AlertScreen extends StatefulWidget {
     this.call = callAmbulance,
     this.now = DateTime.now,
     this.history,
+    this.forPatient = false,
   });
 
   final bool isArabic;
+  final bool forPatient;
   final String uid;
   final String patientId;
   final String eventId;
@@ -466,15 +528,16 @@ class _AlertScreenState extends State<AlertScreen> {
     });
     final rec = r;
     if (rec == null) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => RecordingScreen(
+    await openScreen<void>(
+      context,
+      (_) => RecordingScreen(
         recording: rec,
         isArabic: widget.isArabic,
         fullName: widget.fullName,
         repository: _history,
         readOnly: true,
       ),
-    ));
+    );
   }
 
   /// The alert's ECG: a button once it is there; a line while it is on
@@ -512,20 +575,26 @@ class _AlertScreenState extends State<AlertScreen> {
     final e = _event?.withReply(_ackReply).withReply(_ambulanceReply);
     return Scaffold(
       backgroundColor: MunjiColors.alertBg,
-      bottomNavigationBar: e == null || e.isTech || e.isPatientOk
-          ? null
-          : _actions(e),
+      bottomNavigationBar:
+          widget.forPatient || e == null || e.isTech || e.isPatientOk
+              ? null
+              : _actions(e),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(MunjiSpace.lg),
           children: [
-            DetailHeader(title: t.patientOr(widget.firstName)),
+            DetailHeader(
+                title: widget.forPatient
+                    ? t.pastAlert
+                    : t.patientOr(widget.firstName)),
             const SizedBox(height: MunjiSpace.lg),
             if (_loadFailed) ...[
               MunjiError(t.loadFailed),
               TextButton(onPressed: _listen, child: Text(t.retry)),
             ],
-            if (e != null)
+            if (e != null && widget.forPatient)
+              ..._patientBody(e)
+            else if (e != null)
               ..._body(e, widget.now())
             else if (_loaded)
               Text(t.gone, textAlign: TextAlign.center, style: MunjiText.body)
@@ -537,14 +606,24 @@ class _AlertScreenState extends State<AlertScreen> {
     );
   }
 
-  List<Widget> _body(AlertEvent e, DateTime now) {
-    final kind = t.forCaregiver(e.kind, e.tier, widget.firstName);
-    final color = _color(e.tier);
-    final (bg, border) = _surface(e.tier);
+  /// The patient's own past alert: what, when, the ECG, what happened.
+  /// No advice: it was for the moment, and the alert is over.
+  List<Widget> _patientBody(AlertEvent e) {
     const gap = SizedBox(height: MunjiSpace.lg);
-    final advice = e.isPatientOk ? null : t.advice(e.tier);
+    final ambulance = ambulanceLine(e, t);
+    return [
+      _head(e, t.forPatient(e.kind, e.tier), null),
+      ..._strip(e),
+      gap,
+      Text(patientStatus(e, t), style: MunjiText.h3),
+      if (ambulance != null) ...[gap, Text(ambulance, style: MunjiText.h3)],
+    ];
+  }
 
-    final head = MunjiCard(
+  Widget _head(AlertEvent e, String kind, String? advice) {
+    final color = alertColor(e.tier);
+    final (bg, border) = alertSurface(e.tier);
+    return MunjiCard(
       color: bg,
       borderColor: border,
       child: Column(
@@ -553,7 +632,7 @@ class _AlertScreenState extends State<AlertScreen> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(_icon(e.tier), color: color, size: 28),
+              Icon(alertIcon(e.tier), color: color, size: 28),
               const SizedBox(width: MunjiSpace.md),
               Expanded(
                   child: Text(kind, style: MunjiText.h2.copyWith(color: color))),
@@ -568,6 +647,13 @@ class _AlertScreenState extends State<AlertScreen> {
         ],
       ),
     );
+  }
+
+  List<Widget> _body(AlertEvent e, DateTime now) {
+    final kind = t.forCaregiver(e.kind, e.tier, widget.firstName);
+    const gap = SizedBox(height: MunjiSpace.lg);
+    final advice = e.isPatientOk ? null : t.advice(e.tier);
+    final head = _head(e, kind, advice);
     if (e.isTech) return [head];
 
     final ack = e.ack;
@@ -589,10 +675,7 @@ class _AlertScreenState extends State<AlertScreen> {
       if (_actionFailed) ...[gap, MunjiError(t.actionFailed)],
       if (ambulance != null) ...[
         gap,
-        Text(
-            t.ambulance(_ambulanceName(e),
-                called: ambulance.called, me: ambulance.by == widget.uid),
-            style: MunjiText.h3),
+        Text(ambulanceLine(e, t, uid: widget.uid)!, style: MunjiText.h3),
       ] else if (e.asksAmbulance(now)) ...[
         gap,
         MunjiCard(
@@ -642,11 +725,4 @@ class _AlertScreenState extends State<AlertScreen> {
         ],
       );
 
-  /// The contract has no name in `ambulance`, only the id: a caregiver may
-  /// not read another's. The one who took the alert is known by name.
-  String _ambulanceName(AlertEvent e) {
-    final a = e.ambulance!;
-    if (a.byName.isNotEmpty) return a.byName;
-    return e.ack?.by == a.by ? e.ack!.byName : '';
-  }
 }

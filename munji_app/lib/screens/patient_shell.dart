@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/sos_bar.dart';
 import '../widgets/vitals.dart';
+import '../widgets/with_sos.dart';
 import 'capture_screen.dart';
 import 'home_screen.dart';
 import 'meds_screen.dart';
@@ -15,7 +16,10 @@ import 'reports_screen.dart';
 /// Monitor is the 30-second ECG capture, which is where the patient's real
 /// trace lives; the home screen links to it.
 ///
-/// The SOS button sits above the tabs, so it is one press away on all five.
+/// The SOS button sits above the tabs, so it is one press away on all five,
+/// and every screen the patient pushes from them has it too: the tabs are
+/// the patient's side ([PatientSide]), and openScreen puts the same bar
+/// under each screen pushed from there ([WithSos]).
 ///
 /// IndexedStack keeps every tab alive, so going to Profile and back does
 /// not throw away the live ECG trace or restart the heart-rate timers.
@@ -49,30 +53,33 @@ class _PatientShellState extends State<PatientShell> {
       _Tab(Icons.person_outline_rounded, ar ? 'حسابي' : 'Profile'),
     ];
 
-    return Scaffold(
-      backgroundColor: MunjiColors.bg,
-      body: IndexedStack(
-        index: _index,
-        children: [
-          HomeScreen(
-            isArabic: ar,
-            fullName: widget.fullName,
-            onOpenCapture: () => setState(() => _index = 2),
-          ),
-          ReportsScreen(isArabic: ar, fullName: widget.fullName),
-          CaptureScreen(isArabic: ar, fullName: widget.fullName),
-          MedsScreen(isArabic: ar),
-          ProfileScreen(
-            isArabic: ar,
-            onLocaleChanged: widget.onLocaleChanged,
-          ),
-        ],
-      ),
-      bottomNavigationBar: PatientBottomBar(
-        isArabic: ar,
-        index: _index,
-        onTap: (i) => setState(() => _index = i),
-        items: [for (final t in tabs) MunjiNavItem(t.icon, t.label)],
+    return PatientSide(
+      isArabic: ar,
+      child: Scaffold(
+        backgroundColor: MunjiColors.bg,
+        body: IndexedStack(
+          index: _index,
+          children: [
+            HomeScreen(
+              isArabic: ar,
+              fullName: widget.fullName,
+              onOpenCapture: () => setState(() => _index = 2),
+            ),
+            ReportsScreen(isArabic: ar, fullName: widget.fullName),
+            CaptureScreen(isArabic: ar, fullName: widget.fullName),
+            MedsScreen(isArabic: ar),
+            ProfileScreen(
+              isArabic: ar,
+              onLocaleChanged: widget.onLocaleChanged,
+            ),
+          ],
+        ),
+        bottomNavigationBar: PatientBottomBar(
+          isArabic: ar,
+          index: _index,
+          onTap: (i) => setState(() => _index = i),
+          items: [for (final t in tabs) MunjiNavItem(t.icon, t.label)],
+        ),
       ),
     );
   }
@@ -97,12 +104,12 @@ class PatientBottomBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SosBar(isArabic: isArabic),
-          MunjiNavBar(index: index, onTap: onTap, items: items),
-        ],
-      );
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      SosBar(isArabic: isArabic),
+      MunjiNavBar(index: index, onTap: onTap, items: items),
+    ],
+  );
 }
 
 class _Tab {
