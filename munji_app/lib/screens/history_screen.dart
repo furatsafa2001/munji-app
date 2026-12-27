@@ -8,6 +8,7 @@ import '../services/recording_pdf.dart';
 import '../services/report_data.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/ecg_paper.dart';
+import '../widgets/open_screen.dart';
 
 /// Every 30-second recording the patient made and every alert strip,
 /// newest first, filtered by the same periods as reports (3 days, week,
@@ -131,15 +132,16 @@ class _HistoryScreenState extends State<HistoryScreen> {
       out.add(RecordingTile(
         recording: r,
         isArabic: widget.isArabic,
-        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-          builder: (_) => RecordingScreen(
+        onTap: () => openScreen<void>(
+          context,
+          (_) => RecordingScreen(
             recording: r,
             isArabic: widget.isArabic,
             fullName: widget.fullName,
             repository: widget.repository,
             readOnly: widget.patientId != null,
           ),
-        )),
+        ),
       ));
       out.add(const SizedBox(height: MunjiSpace.sm));
     }
@@ -429,14 +431,15 @@ class _RecordingScreenState extends State<RecordingScreen> {
                 Align(
                   alignment: AlignmentDirectional.centerEnd,
                   child: TextButton.icon(
-                    onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                      builder: (_) => EcgZoomScreen(
+                    onPressed: () => openScreen<void>(
+                      context,
+                      (_) => EcgZoomScreen(
                         data: snap.data!,
                         title: widget.isArabic ? 'تخطيط القلب مكبّرًا' : 'ECG, zoomed',
                         noSignalLabel: t.noSignal,
                         leadOffLabel: t.leadOff,
                       ),
-                    )),
+                    ),
                     icon: const Icon(Icons.zoom_in_rounded),
                     label: Text(widget.isArabic ? 'تكبير' : 'Zoom'),
                   ),

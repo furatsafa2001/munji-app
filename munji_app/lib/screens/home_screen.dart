@@ -1,16 +1,23 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart' show openAppSettings;
 
+import '../l10n/alert_strings.dart';
+import '../services/alert_service.dart';
 import '../services/device_config.dart';
 import '../services/device_service.dart';
 import '../services/history_data.dart';
 import '../services/real_device_service.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/munji_widgets.dart';
+import '../widgets/open_screen.dart';
 import '../widgets/vitals.dart';
 import 'device_screen.dart';
+import 'history_screen.dart';
+import 'patient_alerts_screen.dart';
 
 /// The patient's home (design v66): the heart with heart rate, ECG, HRV
 /// and the device around it, the monitoring status under it, and a way
@@ -18,9 +25,10 @@ import 'device_screen.dart';
 /// built from the same widgets (widgets/vitals.dart).
 ///
 /// What it does and does not claim:
-///   * The status is about *monitoring*, not about the heart. "Normal"
-///     is a diagnosis and needs the AI model (month 3); until then the card
-///     says whether Munji is actually watching, and what to fix if not.
+///   * The status is about *monitoring*, not about the heart. The AI runs
+///     on the phone and raises its alerts on their own screen; this card
+///     never says "normal", which would be a diagnosis. It says whether
+///     Munji is actually watching, and what to fix if not.
 ///   * The ECG tile shows when the last recording was made, never a rhythm.
 ///   * The ECG line in the status card is decoration, not the patient's
 ///     trace. It carries no "live" label, and it goes flat whenever the
@@ -36,10 +44,19 @@ class HomeScreen extends StatefulWidget {
     required this.isArabic,
     required this.fullName,
     required this.onOpenCapture,
+    this.uid,
+    this.history,
+    this.events,
   });
 
   final bool isArabic;
   final String fullName;
+
+  /// The signed-in patient, their recordings and their alerts; the app's
+  /// own when null. For tests.
+  final String? uid;
+  final HistoryRepository? history;
+  final AlertEvents? events;
 
   /// Opens the 30-second ECG capture (the Monitor tab).
   final VoidCallback onOpenCapture;
@@ -74,6 +91,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   _T get t => _T(widget.isArabic);
 
+  late final HistoryRepository _history = widget.history ?? HistoryRepository();
+
   @override
   void initState() {
     super.initState();
@@ -91,7 +110,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _subs.add(real.ecgStream.listen((p) => _lastPacketAt = p.receivedAt));
     }
 
-    _subs.add(HistoryRepository().latestHrv().listen(
+    _subs.add(_history.latestHrv().listen(
           (r) {
             if (mounted) setState(() => _hrvRec = r);
           },
@@ -210,10 +229,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _openPastAlerts() {
+    openScreen<void>(
+      context,
+      (_) => PatientAlertsScreen(
+        isArabic: widget.isArabic,
+        uid: widget.uid ?? FirebaseAuth.instance.currentUser!.uid,
+        events: widget.events ?? FirestoreAlertEvents(),
+        fullName: widget.fullName,
+        history: _history,
+      ),
+    );
+  }
+
+  /// The patient's own recordings (as Monitor's "See all").
+  void _openRecordings() {
+    openScreen<void>(
+      context,
+      (_) => HistoryScreen(
+        isArabic: widget.isArabic,
+        fullName: widget.fullName,
+        repository: _history,
+      ),
+    );
+  }
+
   void _openDevice() {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => DeviceScreen(isArabic: widget.isArabic),
-    ));
+    openScreen<void>(context, (_) => DeviceScreen(isArabic: widget.isArabic));
   }
 
   // ── build ────────────────────────────────────────────────────────────────
@@ -232,6 +274,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             GreetingHeader(isArabic: ar, name: widget.fullName),
             const SizedBox(height: MunjiSpace.lg),
             _statusCard(),
+            const SizedBox(height: MunjiSpace.md),
+            MunjiRow(
+              icon: Icons.notifications_none_rounded,
+              title: AlertStrings(ar).myPastAlerts,
+              subtitle: AlertStrings(ar).myPastAlertsSub,
+              onTap: _openPastAlerts,
+            ),
+            const SizedBox(height: MunjiSpace.sm),
+            MunjiRow(
+              icon: Icons.monitor_heart_outlined,
+              title: t.myRecordings,
+              subtitle: t.myRecordingsSub,
+              onTap: _openRecordings,
+            ),
             const SizedBox(height: MunjiSpace.md),
             _captureCard(),
           ],
@@ -403,6 +459,9 @@ class _T {
       : 'Monitoring pauses while charging and resumes once unplugged and worn';
 
   String get captureTitle => ar ? 'تسجيل تخطيط القلب' : 'Record an ECG';
+  String get myRecordings => ar ? 'تسجيلات التخطيط' : 'My ECG recordings';
+  String get myRecordingsSub =>
+      ar ? 'كل تسجيلاتك، وملف PDF لطبيبك' : 'All your recordings, and a PDF for your doctor';
   String get captureSub =>
       ar ? 'تسجيل لمدة 30 ثانية يُحفظ في سجلك' : 'A 30-second recording saved to your history';
 

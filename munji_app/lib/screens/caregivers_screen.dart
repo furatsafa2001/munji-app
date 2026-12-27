@@ -6,19 +6,23 @@ import 'package:flutter/services.dart';
 
 import '../services/link_service.dart';
 import '../theme/munji_theme.dart';
+import '../widgets/open_screen.dart';
 
 /// Patient: who can see my heart data, and a way to add or remove them.
 class CaregiversScreen extends StatelessWidget {
-  CaregiversScreen({super.key, required this.isArabic, LinkService? links})
+  CaregiversScreen({super.key, required this.isArabic, LinkService? links, this.uid})
       : links = links ?? LinkService();
 
   final bool isArabic;
   final LinkService links;
 
+  /// The signed-in patient; the current user when null. For tests.
+  final String? uid;
+
   @override
   Widget build(BuildContext context) {
     final ar = isArabic;
-    final uid = FirebaseAuth.instance.currentUser!.uid;
+    final uid = this.uid ?? FirebaseAuth.instance.currentUser!.uid;
 
     return Scaffold(
       backgroundColor: MunjiColors.bg,
@@ -62,9 +66,10 @@ class CaregiversScreen extends StatelessWidget {
               const SizedBox(height: MunjiSpace.lg),
               if (list.length < 5)
                 ElevatedButton.icon(
-                  onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => AddCaregiverScreen(isArabic: ar, links: links),
-                  )),
+                  onPressed: () => openScreen<void>(
+                    context,
+                    (_) => AddCaregiverScreen(isArabic: ar, links: links, uid: uid),
+                  ),
                   icon: const Icon(Icons.person_add_alt_1_rounded),
                   label: Text(ar ? 'إضافة مرافق' : 'Add a caregiver'),
                 )
@@ -206,10 +211,13 @@ class _CaregiverTile extends StatelessWidget {
 /// redeems the code it switches to a confirmation without the patient
 /// doing anything.
 class AddCaregiverScreen extends StatefulWidget {
-  const AddCaregiverScreen({super.key, required this.isArabic, required this.links});
+  const AddCaregiverScreen({super.key, required this.isArabic, required this.links, this.uid});
 
   final bool isArabic;
   final LinkService links;
+
+  /// The signed-in patient; the current user when null. For tests.
+  final String? uid;
 
   @override
   State<AddCaregiverScreen> createState() => _AddCaregiverScreenState();
@@ -229,7 +237,7 @@ class _AddCaregiverScreenState extends State<AddCaregiverScreen> {
   @override
   void initState() {
     super.initState();
-    final uid = FirebaseAuth.instance.currentUser!.uid;
+    final uid = widget.uid ?? FirebaseAuth.instance.currentUser!.uid;
     _sub = widget.links.forPatient(uid).listen((list) {
       final ids = list.map((l) => l.caregiverId).toSet();
       final before = _before;

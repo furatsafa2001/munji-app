@@ -10,8 +10,11 @@ import '../services/account_service.dart';
 import '../services/alert_service.dart';
 import '../services/history_data.dart';
 import '../services/link_service.dart';
+import '../services/med_alarms.dart';
+import '../services/report_data.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/munji_widgets.dart';
+import '../widgets/open_screen.dart';
 import '../widgets/vitals.dart';
 import 'caregiver_alerts_screen.dart';
 import 'history_screen.dart';
@@ -170,7 +173,9 @@ class _TickerState extends State<_Ticker> {
   Widget build(BuildContext context) => widget.builder(context);
 }
 
-Stream<Map<String, dynamic>?> _deviceStream(String patientId) => FirebaseFirestore.instance
+Stream<Map<String, dynamic>?> _deviceStream(String patientId,
+        [FirebaseFirestore? db]) =>
+    (db ?? FirebaseFirestore.instance)
     .collection('users')
     .doc(patientId)
     .collection('device')
@@ -463,7 +468,7 @@ class _FirstLink extends StatelessWidget {
           Text(
             ar
                 ? 'اطلب من المريض فتح منجي ثم: حسابي ← المرافقون ← إضافة مرافق، وأدخل الرمز الذي يظهر له.'
-                : 'Ask the patient to open Munji: Profile, Caregivers, Add a caregiver. Then enter the code they see.',
+                : 'Ask the patient to open Munji: Profile, My caregivers, Add a caregiver. Then enter the code they see.',
             style: MunjiText.body.copyWith(
                 color: MunjiColors.slate, fontWeight: FontWeight.w500, fontSize: 14),
             textAlign: TextAlign.center,
@@ -506,9 +511,10 @@ class _PatientCard extends StatelessWidget {
       borderRadius: BorderRadius.circular(22),
       child: InkWell(
         borderRadius: BorderRadius.circular(22),
-        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-          builder: (_) => CaregiverPatientScreen(link: link, isArabic: ar, links: links),
-        )),
+        onTap: () => openScreen<void>(
+          context,
+          (_) => CaregiverPatientScreen(link: link, isArabic: ar, links: links),
+        ),
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -670,8 +676,8 @@ class _EnterCodeScreenState extends State<EnterCodeScreen> {
         const SizedBox(height: MunjiSpace.xs),
         Text(
           ar
-              ? 'اطلب من المريض الرمز المكوّن من 6 أرقام من: حسابي ← إضافة مرافق.'
-              : 'Ask the patient for the 6-digit code in Profile, Add caregiver.',
+              ? 'اطلب من المريض الرمز المكوّن من 6 أرقام من: حسابي ← المرافقون ← إضافة مرافق.'
+              : 'Ask the patient for the 6-digit code in Profile, My caregivers, Add a caregiver.',
           style: MunjiText.body.copyWith(color: MunjiColors.slate, fontWeight: FontWeight.w500),
           textAlign: TextAlign.center,
         ),
@@ -769,29 +775,39 @@ class _EnterCodeScreenState extends State<EnterCodeScreen> {
 
 /// What the caregiver sees for one patient: monitoring status, the numbers
 /// (heart rate, HRV, signal, battery), then the patient's ECG recordings,
-/// reports and medicines. No capture here: recording is something the patient does.
+/// reports, medicines and alerts. No capture here: recording is something the patient does.
 class CaregiverPatientScreen extends StatefulWidget {
   const CaregiverPatientScreen({
     super.key,
     required this.link,
     required this.isArabic,
     required this.links,
+    this.db,
   });
 
   final CareLink link;
   final bool isArabic;
   final LinkService links;
 
+  /// Where the device, recordings and alerts are read; the app's
+  /// Firestore when null. For tests.
+  final FirebaseFirestore? db;
+
   @override
   State<CaregiverPatientScreen> createState() => _CaregiverPatientScreenState();
 }
 
 class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
-  late final Stream<Map<String, dynamic>?> _device = _deviceStream(widget.link.patientId);
+  late final Stream<Map<String, dynamic>?> _device =
+      _deviceStream(widget.link.patientId, widget.db);
+  late final HistoryRepository _history = HistoryRepository(db: widget.db);
+  late final AlertEvents _events = FirestoreAlertEvents(db: widget.db);
+  // the signed-in caregiver: this link is theirs
+  String get _uid => widget.link.caregiverId;
   // the last few: the newest for "last recording", and the newest with an
   // HRV value for the HRV number
   late final Stream<List<Recording>> _lastRecording =
-      HistoryRepository().latestForCaregiver(widget.link.patientId);
+      _history.latestForCaregiver(widget.link.patientId);
 
   bool get ar => widget.isArabic;
 
@@ -799,33 +815,55 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
       widget.link.patientName.isEmpty ? (ar ? 'المريض' : 'Patient') : widget.link.patientName;
 
   void _openRecordings() {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => HistoryScreen(
+    openScreen<void>(
+      context,
+      (_) => HistoryScreen(
         isArabic: ar,
         fullName: _name,
         patientId: widget.link.patientId,
+        repository: _history,
       ),
-    ));
+    );
   }
 
   void _openReports() {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => ReportsScreen(
+    openScreen<void>(
+      context,
+      (_) => ReportsScreen(
         isArabic: ar,
         fullName: _name,
         patientId: widget.link.patientId,
+        repository: ReportRepository(db: widget.db),
       ),
-    ));
+    );
   }
 
   void _openMeds() {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => MedsScreen(
+    openScreen<void>(
+      context,
+      (_) => MedsScreen(
         isArabic: ar,
         fullName: _name,
         patientId: widget.link.patientId,
+        repository: MedAlarmRepository(db: widget.db),
+        uid: _uid,
       ),
-    ));
+    );
+  }
+
+  /// This patient's alerts only. The Alerts tab still has everyone's.
+  void _openAlerts() {
+    openScreen<void>(
+      context,
+      (_) => CaregiverAlertsScreen(
+        isArabic: ar,
+        uid: _uid,
+        links: () => widget.links.forCaregiver(_uid),
+        events: _events,
+        history: _history,
+        patientId: widget.link.patientId,
+      ),
+    );
   }
 
   bool _confirming = false;
@@ -968,6 +1006,13 @@ class _CaregiverPatientScreenState extends State<CaregiverPatientScreen> {
                               ? 'التذكير يصل إلى جوال المريض'
                               : 'Reminders ring on the patient\'s phone',
                           onTap: _openMeds,
+                        ),
+                        const SizedBox(height: MunjiSpace.md),
+                        ActionCard(
+                          icon: Icons.notifications_none_rounded,
+                          title: AlertStrings(ar).title,
+                          subtitle: AlertStrings(ar).patientAlertsSub,
+                          onTap: _openAlerts,
                         ),
                         const SizedBox(height: MunjiSpace.lg),
                         TextButton.icon(

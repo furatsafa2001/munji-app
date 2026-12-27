@@ -6,7 +6,8 @@ import '../services/sos_service.dart';
 import '../theme/munji_theme.dart';
 import 'munji_buttons.dart';
 
-/// The SOS button: a red bar above the tabs, on every one of them. One press
+/// The SOS button: a red bar above the tabs, on every one of them, and
+/// under every screen the patient pushes (WithSos). One press
 /// starts the countdown, which is what protects from a press by mistake.
 ///
 /// While an alert has not reached the server, a line above it says so and
@@ -28,7 +29,8 @@ class _SosBarState extends State<SosBar> {
   bool _open = false; // two quick taps are one SOS
 
   Future<void> _show([SosAlert? alert]) async {
-    if (_open) return;
+    // Also when another bar (the tabs', under a pushed screen) opened it.
+    if (_open || SosBar.screenOpen.value) return;
     _open = true;
     SosBar.screenOpen.value = true;
     await Navigator.of(context, rootNavigator: true)

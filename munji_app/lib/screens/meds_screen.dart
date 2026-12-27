@@ -9,6 +9,7 @@ import '../services/med_alarms.dart';
 import '../services/med_reminders.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/munji_widgets.dart';
+import '../widgets/open_screen.dart';
 
 /// "8:05 ص" / "8:05 AM".
 String medTimeText(int hour, int minute, bool ar) {
@@ -82,8 +83,9 @@ class _MedsScreenState extends State<MedsScreen> {
   }
 
   Future<void> _open([MedAlarm? alarm]) async {
-    final added = await Navigator.of(context).push<bool>(MaterialPageRoute(
-      builder: (_) => MedFormScreen(
+    final added = await openScreen<bool>(
+      context,
+      (_) => MedFormScreen(
         isArabic: ar,
         repository: _repo,
         patientId: _patientId,
@@ -91,7 +93,7 @@ class _MedsScreenState extends State<MedsScreen> {
         role: _own ? 'patient' : 'caregiver',
         alarm: alarm,
       ),
-    ));
+    );
     if (added == true && _own && mounted) await _askPermissions();
   }
 
@@ -537,8 +539,9 @@ class _MedFormScreenState extends State<MedFormScreen> {
       ),
     );
     if (open != true || !mounted) return;
-    Navigator.of(context).pushReplacement(MaterialPageRoute<bool>(
-      builder: (_) => MedFormScreen(
+    Navigator.of(context).pushReplacement(screenRoute<bool>(
+      context,
+      (_) => MedFormScreen(
         isArabic: ar,
         repository: widget.repository,
         patientId: widget.patientId,

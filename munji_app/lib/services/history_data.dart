@@ -142,9 +142,11 @@ class HistoryRepository {
   /// A linked patient's latest 10 recordings, for the caregiver's patient
   /// screen ("last recording", and the HRV of the newest manual one):
   /// manual recordings and alert strips, as in the history, no example
-  /// strips.
+  /// strips. Looks at the newest [manualLookBack] recordings of any kind,
+  /// so a run of example strips does not leave it empty.
   Stream<List<Recording>> latestForCaregiver(String patientId) =>
-      latest(limit: 10, uid: patientId).map(withoutExamples);
+      latest(limit: manualLookBack, uid: patientId)
+          .map((l) => withoutExamples(l).take(10).toList());
 
   /// One recording by its id, or null when there is none (an alert's
   /// strip, opened from the alert).

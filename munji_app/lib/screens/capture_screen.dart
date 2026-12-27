@@ -10,6 +10,7 @@ import '../services/recording_service.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/live_ecg_strip.dart';
 import '../services/history_data.dart';
+import '../widgets/open_screen.dart';
 import 'history_screen.dart';
 
 /// The one-time 30-second ECG capture: the patient's real trace.
@@ -25,11 +26,15 @@ class CaptureScreen extends StatefulWidget {
     required this.isArabic,
     this.fullName = '',
     this._recordings,
+    this.history,
   });
 
   final bool isArabic;
   final String fullName;
   final RecordingService? _recordings;
+
+  /// The patient's recordings; HistoryRepository() when null. For tests.
+  final HistoryRepository? history;
 
   @override
   State<CaptureScreen> createState() => _CaptureScreenState();
@@ -42,7 +47,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
   RealMunjiDeviceService? get _real =>
       _service is RealMunjiDeviceService ? _service : null;
   late final RecordingService _recordings = widget._recordings ?? RecordingService();
-  final _history = HistoryRepository();
+  late final HistoryRepository _history = widget.history ?? HistoryRepository();
   // the capture screen lists the patient's own recordings, no strips
   late final Stream<List<Recording>> _latest = _history.latestManual();
 
@@ -272,9 +277,11 @@ class _CaptureScreenState extends State<CaptureScreen> {
     );
   }
 
-  void _openHistory() => Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => HistoryScreen(isArabic: widget.isArabic, fullName: widget.fullName),
-      ));
+  void _openHistory() => openScreen<void>(
+        context,
+        (_) => HistoryScreen(
+            isArabic: widget.isArabic, fullName: widget.fullName, repository: _history),
+      );
 
   /// The last three recordings, and the way into the full history.
   Widget _recent() {
@@ -301,14 +308,15 @@ class _CaptureScreenState extends State<CaptureScreen> {
                   recording: r,
                   isArabic: widget.isArabic,
                   showDay: true,
-                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => RecordingScreen(
+                  onTap: () => openScreen<void>(
+                    context,
+                    (_) => RecordingScreen(
                       recording: r,
                       isArabic: widget.isArabic,
                       fullName: widget.fullName,
                       repository: _history,
                     ),
-                  )),
+                  ),
                 ),
                 const SizedBox(height: MunjiSpace.sm),
               ],

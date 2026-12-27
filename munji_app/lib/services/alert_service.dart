@@ -46,9 +46,9 @@ class PatientAlert {
 }
 
 /// Where the patient's screens get the AI's alerts, and how sending each one
-/// is going. The outbox (task 10) will implement this and be put in
-/// [instance]. It is the only listener of `MunjiDevice.aiOutputs`; nothing
-/// here listens to that.
+/// is going. The alert outbox implements this and is put in [instance]. It
+/// is the only listener of `MunjiDevice.aiOutputs`; nothing here listens to
+/// that.
 abstract interface class PatientAlertFeed {
   static PatientAlertFeed instance = const NoPatientAlerts();
 
