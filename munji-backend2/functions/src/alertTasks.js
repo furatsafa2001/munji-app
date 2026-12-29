@@ -33,12 +33,14 @@ const OPTIONS = {
   rateLimits: { maxConcurrentDispatches: 20 }
 };
 
-const task = (handler) => onTaskDispatched(OPTIONS, async (request) => {
+// [extra]: options of one timer only, over OPTIONS and admin.js's.
+const task = (handler, extra = {}) => onTaskDispatched({ ...OPTIONS, ...extra }, async (request) => {
   await handler(ctx, request.data, Date.now());
 });
 
 module.exports = {
-  [flow.TIMERS.patientTimeout]: task(flow.patientTimeout),
+  // The SOS goes out to the caregivers from here: a whole CPU, as the callables.
+  [flow.TIMERS.patientTimeout]: task(flow.patientTimeout, { cpu: 1, maxInstances: 3 }),
   [flow.TIMERS.ambulanceCheck]: task(flow.ambulanceCheck),
   [flow.TIMERS.ambulanceRemind]: task(flow.ambulanceRemind),
   [flow.TIMERS.resend]: task(flow.resend),
