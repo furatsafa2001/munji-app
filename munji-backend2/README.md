@@ -131,6 +131,22 @@ minutes; at scale, keep the next due time on each medicine instead.
 All run in `me-central1` (Doha). The bucket name comes from `functions/.env`
 (`ECG_BUCKET`), and the app must use the same bucket.
 
+**CPU.** The project has **20 vCPU in `me-central1`** for every function
+together (Cloud Run: Total CPU allocation, 20,000 milli vCPU), and the
+increase was turned down for now. A function on its default (1 vCPU per
+instance) filled it in a full deploy. So:
+
+| Functions | `cpu` | `maxInstances` | Requests at once per instance |
+|---|---|---|---|
+| `alert_raise`, `alert_patient_answer`, `alert_ack`, `alert_ambulance`, `alertPatientTimeout` | 1 | 3 | default (80) |
+| every other one (`setGlobalOptions` in `src/admin.js`) | `gcf_gen1` (by memory: about 1/6 vCPU at 256 MiB) | 10 | 1 |
+
+The five carry an SOS: a whole CPU so a cold start does not slow it down.
+`functions/test/options.test.js` checks these settings. One instance of
+each is about 7.7 vCPU; every function at its `maxInstances` would still
+be above 20, so a heavy load can fill the quota. **The production project
+needs its CPU increase asked for early**, before real patients.
+
 ```bash
 npm --prefix functions install
 npm run test:functions     # unit tests, no emulator needed
@@ -271,6 +287,7 @@ It becomes a compliance artifact later. Right now it's a debugging tool.
 |---|---|---|
 | Direct Firestore + callable functions, no REST | Caregiver dashboard runs on realtime listeners; REST would force polling | — |
 | `me-central1` (Doha) | Nearest low-latency region, self-serve; agreed with the client | before real patients |
+| Functions on `gcf_gen1` CPU, the 5 SOS ones on 1 vCPU | The region's 20 vCPU quota; the increase was turned down | when the quota is raised, and for production |
 | No production project yet | Firestore location is permanent | before real patients |
 | Email + password auth | Phone OTP means paying for a second SMS route before the Unifonic sender ID is live | once Unifonic is set up |
 | On-phone inference (TFLite) | A network gap must not become a monitoring gap; the server only stores results | — |

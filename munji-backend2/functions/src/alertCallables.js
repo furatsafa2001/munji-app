@@ -11,7 +11,8 @@ const alerts = require('./alerts');
 // alert's id and the error code only.
 
 function callable(name, core) {
-  return onCall(async (request) => {
+  // A whole CPU, so that a cold start does not slow an SOS down (admin.js).
+  return onCall({ cpu: 1, maxInstances: 3 }, async (request) => {
     const uid = callerUid(request);
     try {
       return await core(db, uid, request.data, Date.now(), { Timestamp });
