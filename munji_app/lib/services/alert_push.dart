@@ -9,10 +9,13 @@ import '../l10n/alert_strings.dart';
 import 'alert_notifier.dart' show alertNotificationId;
 import 'alert_service.dart';
 import 'local_notifications.dart';
+import 'med_doses.dart' show openMeds;
 
 // A caregiver's pushes of a patient's alerts (task 10, part 3). The server
 // sends them (functions/src/alertPush.js); here they are opened, and shown
-// while the app is open, since FCM shows nothing on Android then.
+// while the app is open, since FCM shows nothing on Android then. Also the
+// push of a missed dose (functions/src/medPush.js), which opens that
+// patient's medicines.
 
 /// What the server puts in `data.type`.
 const alertPushType = 'munji_alert';
@@ -29,6 +32,29 @@ AlertRef? alertRefOf(Map<String, dynamic> data) {
     return null;
   }
   return (patientId: patientId, eventId: eventId);
+}
+
+/// What the server puts in `data.type` of a missed dose.
+const medPushType = 'munji_med';
+
+/// The patient of a missed-dose push, or null for any other message.
+String? medPatientOf(Map<String, dynamic> data) {
+  final patientId = data['patientId'];
+  return data['type'] == medPushType && patientId is String && patientId.isNotEmpty
+      ? patientId
+      : null;
+}
+
+String medPushPayload(String patientId) =>
+    jsonEncode({'type': medPushType, 'patientId': patientId});
+
+String? medPatientOfPayload(String payload) {
+  try {
+    final v = jsonDecode(payload);
+    return v is Map<String, dynamic> ? medPatientOf(v) : null;
+  } on FormatException {
+    return null;
+  }
 }
 
 /// What a push shown by the app carries, so that pressing it opens the
@@ -121,7 +147,15 @@ abstract interface class AlertPushShower {
   Future<String?> launchPayload();
 }
 
-class PluginAlertPushShower implements AlertPushShower {
+/// Shows a missed-dose push while the app is open: normal priority, on the
+/// alerts' channel. Apart from [AlertPushShower] so the alerts' stay as
+/// they are.
+abstract interface class MedPushShower {
+  Future<void> showMed(String patientId,
+      {required String title, required String body, required bool isArabic});
+}
+
+class PluginAlertPushShower implements AlertPushShower, MedPushShower {
   static bool get _supported =>
       LocalNotifications.isAndroid || LocalNotifications.isIos;
 
@@ -160,6 +194,23 @@ class PluginAlertPushShower implements AlertPushShower {
   }
 
   @override
+  Future<void> showMed(String patientId,
+      {required String title,
+      required String body,
+      required bool isArabic}) async {
+    if (!_supported) return;
+    await LocalNotifications.prepare();
+    await _plugin.show(
+      id: alertNotificationId('med:$patientId'),
+      title: title,
+      body: body,
+      notificationDetails:
+          alertPushDetails(isArabic: isArabic, high: false, body: body),
+      payload: medPushPayload(patientId),
+    );
+  }
+
+  @override
   Future<String?> launchPayload() async {
     if (!_supported) return null;
     await LocalNotifications.prepare();
@@ -178,11 +229,15 @@ class AlertPush {
   AlertPush({
     AlertMessages? messages,
     AlertPushShower? shower,
+    MedPushShower? medShower,
     void Function(String patientId, String eventId)? open,
+    void Function(String patientId)? openMedicines,
     void Function(String message)? log,
   })  : _messagesOverride = messages,
         _showerOverride = shower,
+        _medShowerOverride = medShower,
         _open = open ?? openAlert,
+        _openMeds = openMedicines ?? openMeds,
         _log = log ?? debugPrint;
 
   static AlertPush? _instance;
@@ -192,13 +247,17 @@ class AlertPush {
 
   final AlertMessages? _messagesOverride;
   final AlertPushShower? _showerOverride;
+  final MedPushShower? _medShowerOverride;
   final void Function(String, String) _open;
+  final void Function(String) _openMeds;
   final void Function(String) _log;
 
   late final AlertMessages _messages =
       _messagesOverride ?? FirebaseAlertMessages();
   late final AlertPushShower _shower =
       _showerOverride ?? PluginAlertPushShower();
+  late final MedPushShower _medShower = _medShowerOverride ??
+      (_shower is MedPushShower ? _shower as MedPushShower : PluginAlertPushShower());
 
   final _subs = <StreamSubscription<RemoteMessage>>[];
   bool _started = false;
@@ -254,6 +313,12 @@ class AlertPush {
 
   /// A notification of the app was pressed. True when it was a push's.
   bool pressed(String payload) {
+    final patient = medPatientOfPayload(payload);
+    if (patient != null) {
+      _log('[push] opened meds');
+      _openMeds(patient);
+      return true;
+    }
     final ref = alertRefOfPayload(payload);
     if (ref == null) return false;
     _log('[push] opened ${ref.eventId}');
@@ -262,6 +327,12 @@ class AlertPush {
   }
 
   void _opened(RemoteMessage m) {
+    final patient = medPatientOf(m.data);
+    if (patient != null) {
+      _log('[push] opened meds');
+      _openMeds(patient);
+      return;
+    }
     final ref = alertRefOf(m.data);
     if (ref == null) return;
     _log('[push] opened ${ref.eventId}');
@@ -269,10 +340,21 @@ class AlertPush {
   }
 
   Future<void> _foreground(RemoteMessage m) async {
-    final ref = alertRefOf(m.data);
-    if (ref == null) return;
     final n = m.notification;
     final t = AlertStrings(_isArabic);
+    final patient = medPatientOf(m.data);
+    if (patient != null) {
+      try {
+        await _medShower.showMed(patient,
+            title: n?.title ?? t.appName, body: n?.body ?? '', isArabic: _isArabic);
+        _log('[push] shown meds');
+      } catch (e) {
+        _error(e);
+      }
+      return;
+    }
+    final ref = alertRefOf(m.data);
+    if (ref == null) return;
     try {
       await _shower.show(ref,
           title: n?.title ?? t.appName,

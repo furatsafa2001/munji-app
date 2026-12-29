@@ -8,7 +8,8 @@
     "test": "jest --testPathIgnorePatterns emu",
     "test:links": "jest test/links.emu.test.js --runInBand",
     "test:recordings": "jest test/recordings.emu.test.js --runInBand",
-    "test:alerts": "jest alert.*emu --runInBand"
+    "test:alerts": "jest alert.*emu --runInBand",
+    "test:meds": "jest test/medMissed.emu.test.js --runInBand"
   },
   "dependencies": {
     "firebase-admin": "^12.7.0",

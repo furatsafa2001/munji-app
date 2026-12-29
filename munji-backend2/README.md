@@ -94,6 +94,9 @@ today and closes a hole you'd never think to look for.
 | `linkCodeRedeem` | callable | caregiver redeems it; 5 wrong codes per 15 minutes per caregiver |
 | `linkRevoke` | callable | either side ends a link |
 | `accountDelete` | callable | the user deletes their account, links, data and files |
+| `accountResume` | callable | an account the app finds without a profile: with a deletion marker, finishes the deletion (`deleted`); without one, `none` and nothing changes |
+| `accountDeletionSweep` | every hour | finishes every deletion whose last try is more than 15 minutes old; logs `stuck` from 24 tries on, and keeps trying |
+| `medMissedCheck` | every 5 minutes | a dose not marked as taken 30 minutes after its time: one push to the linked caregivers (not after 150 minutes) |
 | `alert_raise` | callable | the patient's phone raises an alert (AI or SOS); the same id twice is the same alert; links a strip that came first |
 | `alert_patient_answer` | callable | the patient answers `ok` or `symptoms`, only while asked |
 | `alert_ack` | callable | a linked caregiver takes the alert; the first one wins |
@@ -109,6 +112,22 @@ the Android channel `munji_alerts`. The task functions are camelCase: each
 one's Cloud Tasks queue takes the function's name, and a queue name may not
 hold an underscore. The first deploy enables the Cloud Tasks API.
 
+**Deleting an account** goes data first, the sign-in account last. Before
+anything is deleted it writes `accountDeletions/{uid}` (server only), with
+the step and error code of a failure; every step may run again (the
+`auditLog` entry has the fixed id `account_deleted_{uid}`). The marker goes
+once the sign-in account is gone. So a deletion that stops half way is
+finished by the sweep, or by `accountResume` when the person opens the app.
+
+**Missed doses.** The app records a dose in `medDoses` when the patient (or
+a linked caregiver) presses "أخذته" / "Taken". `medMissedCheck` works on the
+patient's clock (`users/{uid}.timeZone`, Riyadh when there is none) and
+writes `missedNotifiedAt` in a transaction before the push, so a dose is
+told once at most. The push names the patient's first name and the time,
+never the medicine. The decisions (30 minutes, 150, 90 days) are in
+`src/medTime.js`. Known limit: it reads every switched-on medicine every 5
+minutes; at scale, keep the next due time on each medicine instead.
+
 All run in `me-central1` (Doha). The bucket name comes from `functions/.env`
 (`ECG_BUCKET`), and the app must use the same bucket.
 
@@ -118,6 +137,7 @@ npm run test:functions     # unit tests, no emulator needed
 npm run test:links         # linking against the Firestore emulator
 npm run test:recordings    # the recording trigger against the Firestore and Storage emulators
 npm run test:alerts        # the alert functions, timers and pushes against the Firestore emulator
+npm run test:meds          # the missed-dose check and its push against the Firestore emulator
 npm run emu                # now also starts functions + storage
 npm run seed               # uploads a sample recording; the trigger validates it
 ```
@@ -129,10 +149,11 @@ and never filled, the alert's `eventId` in the upload metadata. The
 trigger checks it like a manual recording, stores the model's result with
 it, and links it to the alert (`stripId`). Kept 90 days unless saved.
 
-TTL on `hourly.expireAt` and `daily.expireAt` is declared in
-`firestore.indexes.json`. If the deploy rejects the `ttl` key, set it with
+TTL on `hourly.expireAt`, `daily.expireAt`, `aiReports.expireAt` and
+`medDoses.expireAt` is declared in `firestore.indexes.json`. If the deploy
+rejects the `ttl` key, set it with
 `gcloud firestore fields ttls update expireAt --collection-group=hourly --enable-ttl`
-(and the same for `daily`).
+(and the same for the others).
 
 ---
 
@@ -172,9 +193,10 @@ Step 4 is the first point where the mobile app stores something real.
 
 ## Indexes
 
-Three composite indexes, because three queries need them: caregiver links,
-the day's count of manual recordings (`kind` + `startedAt`), and the
-collection-group query that finds expired unsaved recordings. Firestore errors on a missing composite
+Composite indexes only for queries that need them: caregiver links, the
+day's count of manual recordings (`kind` + `startedAt`), the
+collection-group queries that find expired unsaved recordings, and a
+patient's doses of the day (`medDoses`: `patientId` + `scheduledAt`). Firestore errors on a missing composite
 index and prints the exact index to add, so there's no reason to guess ahead
 of a real query — speculative indexes just cost write throughput on every
 document you touch.

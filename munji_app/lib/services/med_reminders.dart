@@ -9,6 +9,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'local_notifications.dart';
 import 'med_alarms.dart';
+import 'med_doses.dart' show medPayload, medTakenAction;
 import 'med_schedule.dart';
 
 /// What the medicines screen tells the patient about their reminders.
@@ -361,10 +362,29 @@ class PluginMedNotifier implements MedNotifier {
           priority: Priority.high,
           category: AndroidNotificationCategory.reminder,
           styleInformation: BigTextStyleInformation(text),
+          // opens the app, which records the dose and says so
+          actions: [
+            AndroidNotificationAction(
+              medTakenAction,
+              isArabic ? 'أخذته' : 'Taken',
+              showsUserInterface: true,
+            ),
+          ],
         ),
-        iOS: const DarwinNotificationDetails(
-            presentBanner: true, presentList: true, presentSound: true),
+        iOS: DarwinNotificationDetails(
+            presentBanner: true,
+            presentList: true,
+            presentSound: true,
+            categoryIdentifier: LocalNotifications.medCategory(isArabic)),
       ),
+      // Pressed, it opens the medicines; "Taken" records the dose too.
+      payload: r.medKey.isEmpty
+          ? null
+          : medPayload(
+              patientId: r.patientId,
+              medKey: r.medKey,
+              hour: r.hour,
+              minute: r.minute),
       androidScheduleMode: exact
           ? AndroidScheduleMode.exactAllowWhileIdle
           : AndroidScheduleMode.inexactAllowWhileIdle,

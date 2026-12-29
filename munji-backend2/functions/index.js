@@ -9,6 +9,9 @@
  *   linkCodeRedeem        callable: caregiver redeems it
  *   linkRevoke            callable: either side ends a link
  *   accountDelete         callable: the user deletes their account and data
+ *   accountResume         callable: an account without a profile finishes its deletion
+ *   accountDeletionSweep  every hour: finishes the deletions that stopped half way
+ *   medMissedCheck        every 5 minutes: a dose not marked 30 minutes after its time → push
  *   ai_report_save        callable: the patient's phone saves the AI's report of a wear
  *   alert_raise           callable: the patient's phone raises an alert (AI or SOS)
  *   alert_patient_answer  callable: the patient answers the symptom question
@@ -33,6 +36,7 @@ const accounts = require('./src/accounts');
 const aiReports = require('./src/aiReports');
 const alerts = require('./src/alertCallables');
 const alertTasks = require('./src/alertTasks');
+const medMissed = require('./src/medMissed');
 
 exports.onRecordingUploaded = recordings.onRecordingUploaded;
 exports.onRecordingDeleted = recordings.onRecordingDeleted;
@@ -42,6 +46,9 @@ exports.linkCodeGenerate = linkCallables.linkCodeGenerate;
 exports.linkCodeRedeem = linkCallables.linkCodeRedeem;
 exports.linkRevoke = linkCallables.linkRevoke;
 exports.accountDelete = accounts.accountDelete;
+exports.accountResume = accounts.accountResume;
+exports.accountDeletionSweep = accounts.accountDeletionSweep;
+exports.medMissedCheck = medMissed.medMissedCheck;
 exports.ai_report_save = aiReports.aiReportSave;
 exports.alert_raise = alerts.alert_raise;
 exports.alert_patient_answer = alerts.alert_patient_answer;

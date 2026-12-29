@@ -27,6 +27,7 @@ caregiver.
 | `createdAt` | timestamp | yes | client, immutable | |
 | `disabled` | bool | yes | server | client may create it only as `false`; rules reject any change |
 | `devicePaired` | bool | no | client | set once the patient finishes pairing; skips the pairing screen |
+| `timeZone` | string | no | client | the phone's zone, e.g. `Asia/Riyadh`, 1–64 characters; the patient's app writes it at sign-in when it changed. The clock of the medicines (`medMissedCheck`); Riyadh when there is none |
 | `patient` | map | if patient | mixed | see below |
 | `caregiver` | map | if caregiver | mixed | see below |
 
@@ -294,6 +295,42 @@ the hourly fields aggregated (HR weighted by `monitoredMin`),
 
 ---
 
+## `medDoses/{patientId}_{medKey}_{yyyyMMdd}_{HHmm}`
+
+One dose of one medicine, on the patient's clock (`timeZone`). The app
+creates it when the patient or a linked caregiver presses "أخذته" / "Taken";
+`medMissedCheck` creates it (or adds to it) when nobody did within 30
+minutes. Read by the patient and linked caregivers. Never deleted by a
+client: TTL on `expireAt`.
+
+| Field | Type | Required | Writer | Notes |
+|---|---|---|---|---|
+| `patientId` | string | yes | client or server, immutable | must be the id's |
+| `medKey` | string | yes | client or server, immutable | must be the id's; never holds `_` |
+| `scheduledAt` | timestamp | yes | client or server, immutable | the dose's time |
+| `expireAt` | timestamp | yes | client or server, immutable | `scheduledAt` + 90 days exactly (the rules check it) |
+| `takenAt` | timestamp | no | client, once | `request.time`; never changed once written |
+| `takenBy` | string | with `takenAt` | client, once | the writer's uid |
+| `takenByRole` | string | with `takenAt` | client, once | `patient` \| `caregiver`, the writer's |
+| `missedNotifiedAt` | timestamp | no | server | the caregivers were told; never told twice |
+
+---
+
+## `accountDeletions/{uid}`
+
+A deletion that is still going. Written by `deleteAccount` before anything
+is deleted, removed once the sign-in account is gone. Server only.
+
+| Field | Type | Required | Writer | Notes |
+|---|---|---|---|---|
+| `requestedAt` | timestamp | yes | server | the first try |
+| `attempts` | int | yes | server | tries so far; from 24 on the sweep logs `stuck` |
+| `lastAttemptAt` | timestamp | yes | server | the sweep takes markers whose last try is more than 15 minutes old |
+| `lastStep` | string? | yes | server | the step that failed: `links` \| `codes` \| `profile` \| `files` \| `audit` \| `auth`; null while a try is going |
+| `lastCode` | string? | yes | server | that step's error code |
+
+---
+
 ## `linkAttempts/{caregiverId}`
 
 Failed redemption counter. Server only; deleted on a successful link.
@@ -315,7 +352,8 @@ Append-only. No client read, no client write.
 | `meta` | map | no | server | free-form context |
 
 Actions: `link_created`, `link_revoked`, `device_paired`, `recording_created`,
-`recording_read`, `alert_sent`, `view_patient`.
+`recording_read`, `alert_sent`, `view_patient`, `account_deleted` (id
+`account_deleted_{uid}`, one per account).
 
 ---
 

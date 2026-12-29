@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import '../services/account_service.dart';
 import '../services/med_alarms.dart';
+import '../services/med_doses.dart';
 import '../services/med_reminders.dart';
 import '../theme/munji_theme.dart';
 import '../widgets/munji_widgets.dart';
@@ -48,6 +50,10 @@ class MedsScreen extends StatefulWidget {
     this.fullName = '',
     this.repository,
     this.uid,
+    this.showBack = false,
+    this.doses,
+    this.zone,
+    this.now,
   });
 
   final bool isArabic;
@@ -60,6 +66,15 @@ class MedsScreen extends StatefulWidget {
   final MedAlarmRepository? repository;
   final String? uid;
 
+  /// The patient's own list opened as a page (MedsOpener): a back button.
+  final bool showBack;
+
+  /// For tests: the dose records, the patient's clock and the time. The app
+  /// finds the clock out (med_doses.dart, patientZone).
+  final MedDoseRepository? doses;
+  final tz.Location? zone;
+  final DateTime Function()? now;
+
   @override
   State<MedsScreen> createState() => _MedsScreenState();
 }
@@ -68,6 +83,8 @@ class _MedsScreenState extends State<MedsScreen> {
   late final MedAlarmRepository _repo = widget.repository ?? MedAlarmRepository();
   late final String _uid = widget.uid ?? FirebaseAuth.instance.currentUser!.uid;
   late Stream<List<MedAlarm>> _meds = _repo.watch(_patientId);
+  late final MedDoseRepository _doses =
+      widget.doses ?? MedDoseRepository(db: _repo.db);
 
   // Asked once per run; after a "no" the notice on this screen remains.
   static bool _askedExact = false;
@@ -75,6 +92,70 @@ class _MedsScreenState extends State<MedsScreen> {
   bool get ar => widget.isArabic;
   bool get _own => widget.patientId == null;
   String get _patientId => widget.patientId ?? _uid;
+  bool get _back => !_own || widget.showBack;
+
+  // Today's doses: on the patient's clock, again each minute.
+  tz.Location? _zone;
+  Timer? _tick;
+  Stream<Map<String, DateTime>>? _taken;
+  int? _takenDay;
+  final _taking = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _zone = widget.zone;
+    if (_zone == null) {
+      patientZone(patientId: _patientId, own: _own, db: _repo.db).then((z) {
+        if (mounted) setState(() => _zone = z);
+      });
+    }
+    _tick = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  tz.TZDateTime? get _local {
+    final z = _zone;
+    return z == null ? null : tz.TZDateTime.from((widget.now ?? DateTime.now)(), z);
+  }
+
+  Stream<Map<String, DateTime>> _takenOn(tz.TZDateTime now) {
+    final day = now.year * 10000 + now.month * 100 + now.day;
+    if (_taken == null || _takenDay != day) {
+      _takenDay = day;
+      _taken = _doses.taken(
+          _patientId,
+          tz.TZDateTime(now.location, now.year, now.month, now.day),
+          tz.TZDateTime(now.location, now.year, now.month, now.day + 1));
+    }
+    return _taken!;
+  }
+
+  Future<void> _markTaken(TodayDose d) async {
+    if (!_taking.add(d.id)) return;
+    setState(() {});
+    try {
+      await _doses.markTaken(
+          patientId: _patientId,
+          medKey: d.alarm.medKey,
+          at: d.at,
+          uid: _uid,
+          role: _own ? 'patient' : 'caregiver');
+      _say(ar ? 'انسجلت' : 'Marked as taken');
+    } catch (e) {
+      _say(authErrorMessage(e, ar));
+    } finally {
+      _taking.remove(d.id);
+      if (mounted) setState(() {});
+    }
+  }
 
   void _say(String text) {
     if (!mounted) return;
@@ -135,7 +216,7 @@ class _MedsScreenState extends State<MedsScreen> {
     return Scaffold(
       backgroundColor: MunjiColors.bg,
       body: SafeArea(
-        bottom: !_own,
+        bottom: _back,
         child: StreamBuilder<List<MedAlarm>>(
           stream: _meds,
           builder: (context, snap) => ListView(
@@ -144,7 +225,7 @@ class _MedsScreenState extends State<MedsScreen> {
             children: [
               Row(
                 children: [
-                  if (!_own)
+                  if (_back)
                     IconButton(
                       onPressed: () => Navigator.of(context).maybePop(),
                       icon: const BackButtonIcon(),
@@ -208,8 +289,29 @@ class _MedsScreenState extends State<MedsScreen> {
         ),
       ];
     }
+    final local = _local;
     return [
       if (_own && meds.any((m) => m.enabled)) _ReminderNotices(isArabic: ar),
+      if (local != null && meds.any((m) => m.enabled))
+        StreamBuilder<Map<String, DateTime>>(
+          stream: _takenOn(local),
+          builder: (context, s) {
+            // Until the records are in, "missed" could be wrong: wait.
+            if (!s.hasData) return const SizedBox.shrink();
+            final doses = todayDoses(meds, s.data!, local);
+            if (doses.isEmpty) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(bottom: MunjiSpace.lg),
+              child: _Today(
+                doses: doses,
+                isArabic: ar,
+                zone: local.location,
+                taking: _taking,
+                onTake: _markTaken,
+              ),
+            );
+          },
+        ),
       if (meds.isEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 40),
@@ -241,6 +343,82 @@ class _MedsScreenState extends State<MedsScreen> {
 }
 
 /// Why a reminder may be late or missing on this phone, with the way out.
+/// "اليوم" / "Today": the day's doses in order, each upcoming, due, taken
+/// or missed, with "أخذته" / "Taken" while it may still be marked.
+class _Today extends StatelessWidget {
+  const _Today({
+    required this.doses,
+    required this.isArabic,
+    required this.zone,
+    required this.taking,
+    required this.onTake,
+  });
+
+  final List<TodayDose> doses;
+  final bool isArabic;
+  final tz.Location zone;
+  final Set<String> taking;
+  final ValueChanged<TodayDose> onTake;
+
+  (String, Color) _state(TodayDose d) {
+    final ar = isArabic;
+    switch (d.state) {
+      case DoseState.upcoming:
+        return (ar ? 'قادمة' : 'Upcoming', MunjiColors.slate);
+      case DoseState.due:
+        return (ar ? 'حان موعدها' : 'Due now', MunjiColors.blue);
+      case DoseState.taken:
+        final t = tz.TZDateTime.from(d.takenAt!, zone);
+        final at = medTimeText(t.hour, t.minute, ar);
+        return (ar ? 'انأخذت $at' : 'Taken at $at', MunjiColors.ok700);
+      case DoseState.missed:
+        return (ar ? 'فاتت' : 'Missed', MunjiColors.red);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ar = isArabic;
+    return MunjiCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(ar ? 'اليوم' : 'Today', style: MunjiText.h3),
+          for (final d in doses) ...[
+            const SizedBox(height: MunjiSpace.md),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${medTimeText(d.at.hour, d.at.minute, ar)} · ${d.alarm.medName}',
+                        style: MunjiText.body.copyWith(color: MunjiColors.ink),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(_state(d).$1,
+                          style: MunjiText.body
+                              .copyWith(fontSize: 14, color: _state(d).$2)),
+                    ],
+                  ),
+                ),
+                if (d.canTake) ...[
+                  const SizedBox(width: MunjiSpace.sm),
+                  OutlinedButton(
+                    onPressed: taking.contains(d.id) ? null : () => onTake(d),
+                    child: Text(ar ? 'أخذته' : 'Taken'),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _ReminderNotices extends StatelessWidget {
   const _ReminderNotices({required this.isArabic});
   final bool isArabic;

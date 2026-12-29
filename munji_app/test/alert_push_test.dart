@@ -168,4 +168,102 @@ void main() {
     expect(opened, isEmpty);
     expect(LocalNotifications.onPushPressed, isNull);
   });
+
+  // ---------------------------------------------------------------- M13
+  // A missed dose (dec27, part 3): data {type: munji_med, notice:
+  // med_missed, patientId}, without a dose id.
+
+  group('M13: a missed-dose push opens that patient\'s medicines', () {
+    late List<String> meds;
+    late List<({String patientId, String title, String body})> medShown;
+    late AlertPush medPush;
+
+    RemoteMessage missed(String patientId) => RemoteMessage(
+          data: {'type': 'munji_med', 'notice': 'med_missed', 'patientId': patientId},
+          notification: const RemoteNotification(
+              title: 'Missed dose: Alpha', body: 'Due 8:00 AM, not marked as taken.'),
+        );
+
+    setUp(() {
+      meds = [];
+      medShown = [];
+      medPush = AlertPush(
+        messages: messages,
+        shower: shower,
+        medShower: _FakeMedShower(medShown),
+        open: (p, e) => opened.add((patientId: p, eventId: e)),
+        openMedicines: meds.add,
+        log: (_) {},
+      );
+    });
+
+    tearDown(() => medPush.stop());
+
+    // Expected: pressed when the app was closed, in the background, and
+    // the one the app showed while open (also when it started the app):
+    // the medicines of patient p1 each time, and no alert opens.
+    // Result: passed on the first run (27 Dec 2026).
+    test('pressed: closed, background, open', () async {
+      messages.initial = missed(_patient);
+      await medPush.start(isArabic: true);
+      expect(meds, [_patient]);
+
+      messages.opened.add(missed(_patient));
+      await Future<void>.delayed(Duration.zero);
+      expect(meds, [_patient, _patient]);
+
+      expect(LocalNotifications.onPushPressed!(medPushPayload(_patient)), isTrue);
+      expect(meds, [_patient, _patient, _patient]);
+      expect(opened, isEmpty);
+    });
+
+    // Expected: the payload the app showed, when its press started the app.
+    // Result: passed on the first run (27 Dec 2026).
+    test('the shown one started the app', () async {
+      shower.launch = medPushPayload(_patient);
+      await medPush.start(isArabic: true);
+      expect(meds, [_patient]);
+      expect(opened, isEmpty);
+    });
+
+    // Expected: while the app is open it is shown by the app (title and
+    // body as sent), not as an alert, and nothing opens by itself.
+    // Result: passed on the first run (27 Dec 2026).
+    test('while open: shown, at normal priority, by the medicine shower', () async {
+      await medPush.start(isArabic: false);
+      messages.foreground.add(missed(_patient));
+      await Future<void>.delayed(Duration.zero);
+      expect(medShown, [
+        (patientId: _patient, title: 'Missed dose: Alpha', body: 'Due 8:00 AM, not marked as taken.')
+      ]);
+      expect(shower.shown, isEmpty);
+      expect(meds, isEmpty);
+    });
+
+    // Expected: no patient, an empty one, or another type: nothing opens;
+    // an alert push still opens its alert as before.
+    // Result: passed on the first run (27 Dec 2026).
+    test('not a missed dose: nothing; an alert: as before', () async {
+      await medPush.start(isArabic: true);
+      messages.opened.add(RemoteMessage(data: const {'type': 'munji_med'}));
+      messages.opened.add(RemoteMessage(data: const {'type': 'munji_med', 'patientId': ''}));
+      messages.opened.add(_push());
+      await Future<void>.delayed(Duration.zero);
+      expect(meds, isEmpty);
+      expect(opened, [ref]);
+      expect(medPatientOfPayload('{"type":"munji_med"}'), isNull);
+      expect(medPatientOfPayload('not json'), isNull);
+    });
+  });
+}
+
+class _FakeMedShower implements MedPushShower {
+  _FakeMedShower(this.shown);
+
+  final List<({String patientId, String title, String body})> shown;
+
+  @override
+  Future<void> showMed(String patientId,
+          {required String title, required String body, required bool isArabic}) async =>
+      shown.add((patientId: patientId, title: title, body: body));
 }
