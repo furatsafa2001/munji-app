@@ -190,6 +190,9 @@ class AlertStrings {
   /// The channel's name in the phone's notification settings.
   String get channel => _('تنبيهات القلب', 'Heart alerts');
 
+  /// The channel of the patient's device notices (check_patch).
+  String get deviceChannel => _('تنبيهات الجهاز', 'Device alerts');
+
   String get feelAny =>
       _('تحس بأي من هذي؟', 'Do you feel any of these?');
   String get haveSymptoms => _('عندي أعراض', 'I have symptoms');

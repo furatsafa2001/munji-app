@@ -615,3 +615,145 @@ test('R3: no client writes a wear report', async () => {
   await assertFails(deleteDoc(aiReportRef(as(SAFA))));
   await assertFails(updateDoc(aiReportRef(as(NORA)), { kind: 'final' }));
 });
+
+// ----------------------------------------------- accountDeletions (dec27)
+//
+// D10. Expected (before the first run): the app can neither read nor write
+// the deletion marker, not even the user's own.
+// Result: passed on the first run (27 Dec 2026).
+
+test('D10: the deletion marker is server only', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'accountDeletions', SAFA), { attempts: 1 });
+  });
+  await assertFails(getDoc(doc(as(SAFA), 'accountDeletions', SAFA)));
+  await assertFails(setDoc(doc(as(SAFA), 'accountDeletions', SAFA), { attempts: 0 }));
+  await assertFails(deleteDoc(doc(as(SAFA), 'accountDeletions', SAFA)));
+  await assertFails(setDoc(doc(as(AHMED), 'accountDeletions', AHMED), { attempts: 1 }));
+  await assertFails(getDocs(collection(as(SAFA), 'accountDeletions')));
+});
+
+// ------------------------------------------------------ medDoses (dec27)
+//
+// M9. Expected (before the first run): the patient and a linked caregiver
+// record a dose (create, or add the taken fields to the server's record);
+// an unlinked caregiver, another patient and a signed-out user cannot;
+// nobody writes missedNotifiedAt; the taken fields never change once
+// written; the id, the times and the writer must be right; no deletion.
+// Result: passed on the first run (27 Dec 2026).
+
+const DOSE_AT = Date.UTC(2026, 11, 27, 5, 0); // 08:00 in Riyadh
+const DAY = 24 * 60 * 60 * 1000;
+const DOSE_ID = `${SAFA}_aspirin100mg_20261227_0800`;
+const doseRef = (db, id = DOSE_ID) => doc(db, 'medDoses', id);
+const taken = (who, role, o = {}) => ({
+  patientId: SAFA, medKey: 'aspirin100mg',
+  scheduledAt: Timestamp.fromMillis(DOSE_AT),
+  expireAt: Timestamp.fromMillis(DOSE_AT + 90 * DAY),
+  takenAt: serverTimestamp(), takenBy: who, takenByRole: role, ...o
+});
+const serverDose = (o = {}) => env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doseRef(ctx.firestore()), {
+    patientId: SAFA, medKey: 'aspirin100mg',
+    scheduledAt: Timestamp.fromMillis(DOSE_AT),
+    expireAt: Timestamp.fromMillis(DOSE_AT + 90 * DAY), ...o
+  });
+});
+
+test('M9: the patient and a linked caregiver record a dose', async () => {
+  await assertSucceeds(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient')));
+  await assertSucceeds(setDoc(doseRef(as(NORA), `${SAFA}_omega3_20261227_0800`),
+    taken(NORA, 'caregiver', { medKey: 'omega3' })));
+});
+
+test('M9: the taken fields are added to the server\'s record of a missed dose', async () => {
+  await serverDose({ missedNotifiedAt: Timestamp.fromMillis(DOSE_AT + 31 * 60 * 1000) });
+  await assertSucceeds(updateDoc(doseRef(as(NORA)), {
+    takenAt: serverTimestamp(), takenBy: NORA, takenByRole: 'caregiver'
+  }));
+});
+
+test('M9: an unlinked caregiver, another patient, a signed-out user cannot', async () => {
+  await assertFails(setDoc(doseRef(as(STRANGER)), taken(STRANGER, 'caregiver')));
+  await assertFails(setDoc(doseRef(as(AHMED)), taken(AHMED, 'caregiver')));
+  await assertFails(setDoc(doseRef(anon()), taken(SAFA, 'patient')));
+  await serverDose();
+  await assertFails(updateDoc(doseRef(as(STRANGER)), {
+    takenAt: serverTimestamp(), takenBy: STRANGER, takenByRole: 'caregiver'
+  }));
+});
+
+test('M9: nobody writes missedNotifiedAt', async () => {
+  await assertFails(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient', { missedNotifiedAt: serverTimestamp() })));
+  await serverDose();
+  await assertFails(updateDoc(doseRef(as(SAFA)), { missedNotifiedAt: serverTimestamp() }));
+  await assertFails(updateDoc(doseRef(as(SAFA)), {
+    takenAt: serverTimestamp(), takenBy: SAFA, takenByRole: 'patient', missedNotifiedAt: serverTimestamp()
+  }));
+});
+
+test('M9: takenAt does not change once it is set', async () => {
+  await assertSucceeds(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient')));
+  await assertFails(updateDoc(doseRef(as(SAFA)), { takenAt: serverTimestamp() }));
+  await assertFails(updateDoc(doseRef(as(NORA)), {
+    takenAt: serverTimestamp(), takenBy: NORA, takenByRole: 'caregiver'
+  }));
+  await assertFails(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient')));
+  await assertFails(deleteDoc(doseRef(as(SAFA))));
+});
+
+test('M9: the writer and their role must be right', async () => {
+  await assertFails(setDoc(doseRef(as(NORA)), taken(SAFA, 'patient')));      // someone else
+  await assertFails(setDoc(doseRef(as(NORA)), taken(NORA, 'patient')));      // wrong role
+  await assertFails(setDoc(doseRef(as(SAFA)), taken(SAFA, 'caregiver')));
+  await assertFails(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient', {
+    takenAt: Timestamp.fromMillis(DOSE_AT)                                    // not now
+  })));
+});
+
+test('M9: the id, scheduledAt and expireAt must be right', async () => {
+  // expireAt a day short of 90 days, or a second over
+  await assertFails(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient', {
+    expireAt: Timestamp.fromMillis(DOSE_AT + 89 * DAY)
+  })));
+  await assertFails(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient', {
+    expireAt: Timestamp.fromMillis(DOSE_AT + 90 * DAY + 1000)
+  })));
+  // scheduledAt not a timestamp
+  await assertFails(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient', {
+    scheduledAt: '2026-12-27T05:00:00Z', expireAt: Timestamp.fromMillis(DOSE_AT + 90 * DAY)
+  })));
+  // patientId or medKey not the id's
+  await assertFails(setDoc(doseRef(as(SAFA), `${AHMED}_aspirin100mg_20261227_0800`), taken(SAFA, 'patient')));
+  await assertFails(setDoc(doseRef(as(SAFA), `${SAFA}_omega3_20261227_0800`), taken(SAFA, 'patient')));
+  // an id that is not {patient}_{medKey}_{yyyyMMdd}_{HHmm}, an extra field
+  await assertFails(setDoc(doseRef(as(SAFA), `${SAFA}_aspirin100mg_2026127_800`), taken(SAFA, 'patient')));
+  await assertFails(setDoc(doseRef(as(SAFA)), taken(SAFA, 'patient', { medName: 'Aspirin' })));
+});
+
+test('M9: who reads the doses', async () => {
+  await serverDose();
+  await assertSucceeds(getDoc(doseRef(as(SAFA))));
+  await assertSucceeds(getDoc(doseRef(as(NORA))));
+  await assertSucceeds(getDocs(query(collection(as(NORA), 'medDoses'), where('patientId', '==', SAFA))));
+  await assertSucceeds(getDoc(doseRef(as(SAFA), `${SAFA}_omega3_20261227_0800`))); // not there yet
+  await assertFails(getDoc(doseRef(as(STRANGER))));
+  await assertFails(getDoc(doseRef(as(STRANGER), `${SAFA}_omega3_20261227_0800`)));
+  await assertFails(getDoc(doseRef(anon())));
+  await assertFails(getDocs(query(collection(as(STRANGER), 'medDoses'), where('patientId', '==', SAFA))));
+});
+
+// ------------------------------------------------------ timeZone (dec27)
+//
+// M10. Expected (before the first run): a user writes their own timeZone;
+// not someone else's; not 65 characters, not empty, not a number.
+// Result: passed on the first run (27 Dec 2026).
+
+test('M10: my own timeZone, someone else\'s, 65 characters', async () => {
+  await assertSucceeds(updateDoc(doc(as(SAFA), 'users', SAFA), { timeZone: 'Asia/Riyadh' }));
+  await assertSucceeds(updateDoc(doc(as(NORA), 'users', NORA), { timeZone: 'A'.repeat(64) }));
+  await assertFails(updateDoc(doc(as(NORA), 'users', SAFA), { timeZone: 'Asia/Dubai' }));
+  await assertFails(updateDoc(doc(as(SAFA), 'users', SAFA), { timeZone: 'A'.repeat(65) }));
+  await assertFails(updateDoc(doc(as(SAFA), 'users', SAFA), { timeZone: '' }));
+  await assertFails(updateDoc(doc(as(SAFA), 'users', SAFA), { timeZone: 3 }));
+});

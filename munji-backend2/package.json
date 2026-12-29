@@ -13,6 +13,7 @@
     "test:links": "firebase emulators:exec --only firestore \"npm --prefix functions run test:links\"",
     "test:recordings": "firebase emulators:exec --only firestore,storage \"npm --prefix functions run test:recordings\"",
     "test:alerts": "firebase emulators:exec --only firestore \"npm --prefix functions run test:alerts\"",
+    "test:meds": "firebase emulators:exec --only firestore \"npm --prefix functions run test:meds\"",
     "deploy:rules": "firebase deploy --only firestore:rules,storage",
     "deploy:indexes": "firebase deploy --only firestore:indexes",
     "deploy:functions": "firebase deploy --only functions"

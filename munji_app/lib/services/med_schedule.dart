@@ -12,6 +12,8 @@ class MedReminder {
     required this.weekday,
     required this.hour,
     required this.minute,
+    this.patientId = '',
+    this.medKey = '',
   });
 
   final int id;
@@ -22,6 +24,10 @@ class MedReminder {
   final int? weekday;
   final int hour;
   final int minute;
+
+  /// Whose and which: "أخذته" on the reminder records this dose.
+  final String patientId;
+  final String medKey;
 
   /// The next time it fires, strictly after [now], on the same wall clock.
   DateTime nextAfter(DateTime now) {
@@ -34,7 +40,7 @@ class MedReminder {
   }
 
   @override
-  String toString() => '$id|$medName|$dose|$weekday|$hour:$minute';
+  String toString() => '$id|$patientId|$medKey|$medName|$dose|$weekday|$hour:$minute';
 }
 
 /// The ids medicines own: 2^30 up to 2^31 - 1. The monitoring notification
@@ -89,6 +95,8 @@ List<MedReminder> planReminders(Iterable<MedAlarm> alarms,
         weekday: day,
         hour: time.hour,
         minute: time.minute,
+        patientId: a.patientId,
+        medKey: a.medKey,
       ));
     }
   }

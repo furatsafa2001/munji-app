@@ -31,6 +31,7 @@ class MedAlarm {
     required this.timeLocal,
     required this.repeatDays,
     required this.enabled,
+    this.updatedAt,
   });
 
   final String id;
@@ -45,6 +46,10 @@ class MedAlarm {
   /// 0 to 6, 0 is Sunday (JavaScript's `getDay`), sorted, no repeats.
   final List<int> repeatDays;
   final bool enabled;
+
+  /// The last change, by anyone. A dose before it does not count as missed
+  /// (as on the server, medTime.js). Null until the server has set it.
+  final DateTime? updatedAt;
 
   static const allDays = [0, 1, 2, 3, 4, 5, 6];
 
@@ -78,6 +83,9 @@ class MedAlarm {
       timeLocal: text('timeLocal'),
       repeatDays: days,
       enabled: d['enabled'] == true,
+      updatedAt: d['updatedAt'] is Timestamp
+          ? (d['updatedAt'] as Timestamp).toDate()
+          : null,
     );
   }
 }
@@ -116,6 +124,9 @@ class MedAlarmRepository {
       : _db = db ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
+
+  /// The same database, for the dose records of these medicines.
+  FirebaseFirestore get db => _db;
 
   CollectionReference<Map<String, dynamic>> get _col =>
       _db.collection('medAlarms');

@@ -15,8 +15,9 @@
  * caregiver texts (alert_strings.dart), a test in munji_app checks that.
  *
  * Linked = in the patient's caregiverIds, the list every rule reads. A
- * token FCM says is dead is taken off its owner's profile. Nothing here
- * throws: a push that fails is logged, and the alert goes on.
+ * token FCM says is dead is taken off its owner's profile (pushSend.js,
+ * shared with the missed doses). Nothing here throws: a push that fails is
+ * logged, and the alert goes on.
  *
  * Logs carry the alert's id, kind, notice and counts: never a token, a
  * name or an email.
@@ -27,13 +28,11 @@ const logger = require('firebase-functions/logger');
 const TEXTS = require('./alertPushTexts.json');
 const { firstName } = require('./alerts');
 const { OFFSET_MS, DAY_MS } = require('./riyadh');
+const { offsetAt } = require('./medTime');
+const { DEAD_TOKEN, deadTokens, sendToCaregivers } = require('./pushSend');
 
 const CHANNEL = 'munji_alerts';           // alert_notifier.dart
 const MESSAGE_TYPE = 'munji_alert';       // what the app looks for in `data`
-const DEAD_TOKEN = Object.freeze([
-  'messaging/registration-token-not-registered',
-  'messaging/invalid-argument'
-]);
 const NOTICES = Object.freeze(Object.keys(TEXTS.notices));
 // The ones the SMS goes with, once it is on.
 const WITH_SMS = Object.freeze(['alert', 'resend', 'ambulance_remind']);
@@ -54,15 +53,17 @@ async function sendSms(ctx, notice, patientId, eventId) { // eslint-disable-line
 const fill = (s, v) => s.replace(/\{(\w+)\}/g, (m, k) => (k in v ? v[k] : m));
 
 /** "at 3:05 PM", "yesterday at ...", "on 24 Dec 2026 at ..." in Riyadh,
- * as SosStrings.when in the app. */
-function whenText(atMs, nowMs, lang) {
+ * as SosStrings.when in the app. With `zone`, on that zone's clock instead
+ * (a missed dose, on the patient's). */
+function whenText(atMs, nowMs, lang, zone) {
   const w = TEXTS.when;
-  const at = new Date(atMs + OFFSET_MS);
+  const offAt = zone ? offsetAt(atMs, zone) : OFFSET_MS;
+  const offNow = zone ? offsetAt(nowMs, zone) : OFFSET_MS;
+  const at = new Date(atMs + offAt);
   const h24 = at.getUTCHours();
   const h = h24 % 12 === 0 ? 12 : h24 % 12;
   const time = `${h}:${String(at.getUTCMinutes()).padStart(2, '0')} ${(h24 < 12 ? w.am : w.pm)[lang]}`;
-  const dayOf = (t) => Math.floor((t + OFFSET_MS) / DAY_MS);
-  const days = dayOf(nowMs) - dayOf(atMs);
+  const days = Math.floor((nowMs + offNow) / DAY_MS) - Math.floor((atMs + offAt) / DAY_MS);
   if (days === 0) return fill(w.today[lang], { time });
   if (days === 1) return fill(w.yesterday[lang], { time });
   const date = `${at.getUTCDate()} ${w.months[lang][at.getUTCMonth()]} ${at.getUTCFullYear()}`;
@@ -117,15 +118,6 @@ function pushMessage(notice, patientId, eventId, alert, text) {
   };
 }
 
-/** The tokens FCM says are dead. If every one failed with invalid-argument,
- * the message is what is wrong, not the tokens: none is taken. */
-function deadTokens(tokens, responses) {
-  const codes = responses.map((r) => (r.success ? null : r.error && r.error.code));
-  const allInvalid = codes.length > 0 && codes.every((c) => c === 'messaging/invalid-argument');
-  if (allInvalid) return { dead: [], messageRefused: true };
-  return { dead: tokens.filter((t, i) => DEAD_TOKEN.includes(codes[i])), messageRefused: false };
-}
-
 // ── sending ──────────────────────────────────────────────────────────────
 
 /**
@@ -148,38 +140,13 @@ async function notify(ctx, notice, patientId, eventId) {
       logger.info('alert push', { eventId, notice, code: 'no-alert' });
       return report;
     }
-    const ids = (patient.patient && patient.patient.caregiverIds) || [];
     const patientFirst = firstName(patient);
-
-    for (const cid of ids) {
-      try {
-        const cSnap = await ctx.db.doc(`users/${cid}`).get();
-        const c = cSnap.data();
-        if (!c) continue;
-        report.caregivers += 1;
-        const tokens = Array.isArray(c.fcmTokens)
-          ? [...new Set(c.fcmTokens.filter((t) => typeof t === 'string' && t))]
-          : [];
-        if (!tokens.length) {
-          logger.info('alert push', { eventId, kind: alert.kind, notice, code: 'no-tokens' });
-          continue;
-        }
-        const lang = c.locale === 'en' ? 'en' : 'ar';
-        const message = pushMessage(notice, patientId, eventId, alert,
-          pushText(notice, alert, patientFirst, lang, nowMs));
-        const res = await ctx.messaging.sendEachForMulticast({ ...message, tokens });
-        report.sent += res.successCount;
-        report.failed += res.failureCount;
-        const { dead, messageRefused } = deadTokens(tokens, res.responses);
-        if (messageRefused) logger.warn('alert push', { eventId, notice, code: 'message-refused' });
-        if (dead.length) {
-          await cSnap.ref.update({ fcmTokens: ctx.FieldValue.arrayRemove(...dead) });
-          report.removed += dead.length;
-        }
-      } catch (e) {
-        logger.warn('alert push', { eventId, notice, code: (e && e.code) || 'error' });
-      }
-    }
+    Object.assign(report, await sendToCaregivers(ctx, patient,
+      (lang) => pushMessage(notice, patientId, eventId, alert,
+        pushText(notice, alert, patientFirst, lang, nowMs)),
+      (level, code) => (code === 'no-tokens'
+        ? logger.info('alert push', { eventId, kind: alert.kind, notice, code })
+        : logger[level]('alert push', { eventId, notice, code }))));
     if (WITH_SMS.includes(notice)) await sendSms(ctx, notice, patientId, eventId);
     logger.info('alert push', { eventId, kind: alert.kind, notice, ...report });
   } catch (e) {

@@ -83,8 +83,12 @@ service cloud.firestore {
         let d = request.resource.data;
         return d.keys().hasOnly(['role', 'fullName', 'phone', 'email', 'locale',
                                  'fcmTokens', 'createdAt', 'disabled',
-                                 'devicePaired', 'patient', 'caregiver'])
+                                 'devicePaired', 'patient', 'caregiver',
+                                 'timeZone'])
                && optBool(d, 'devicePaired')
+               // the phone's zone, e.g. "Asia/Riyadh": the medicines' clock
+               && (!('timeZone' in d)
+                   || (d.timeZone is string && d.timeZone.size() >= 1 && d.timeZone.size() <= 64))
                && d.role in ['patient', 'caregiver']
                && d.fullName is string && d.fullName.size() > 0
                && d.fullName.size() <= 100
@@ -331,6 +335,65 @@ service cloud.firestore {
       allow delete: if canManageAlarms(resource.data.patientId);
     }
 
+    // --------------------------------------------------------- medDoses
+    //
+    // One dose of one medicine: {patientId}_{medKey}_{yyyyMMdd}_{HHmm} on
+    // the patient's clock. The app records that it was taken; the server
+    // alone writes missedNotifiedAt (medMissedCheck). Deleted by TTL on
+    // expireAt, 90 days after its time; never by a client.
+
+    match /medDoses/{doseId} {
+
+      function doseShapeValid() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['patientId', 'medKey', 'scheduledAt', 'takenAt',
+                                 'takenBy', 'takenByRole', 'expireAt',
+                                 'missedNotifiedAt'])
+               && d.patientId is string && d.patientId.size() > 0
+               && d.medKey is string && d.medKey.matches('^[^_]+$')
+               && doseId.matches('^.+_[0-9]{8}_[0-9]{4}$')
+               && doseId.replace('_[0-9]{8}_[0-9]{4}$', '') == d.patientId + '_' + d.medKey
+               && d.scheduledAt is timestamp
+               && d.expireAt is timestamp
+               && d.expireAt == d.scheduledAt + duration.value(90, 'd');
+      }
+
+      // Taken now, by the one who writes it, in their own role.
+      function takenValid() {
+        let d = request.resource.data;
+        return d.takenAt == request.time
+               && d.takenBy == uid()
+               && d.takenByRole == (uid() == d.patientId ? 'patient' : 'caregiver');
+      }
+
+      // A medKey never contains "_": the patient is all before the medKey.
+      function patientOfId() {
+        return doseId.replace('_[^_]*_[0-9]{8}_[0-9]{4}$', '');
+      }
+
+      allow list: if canRead(resource.data.patientId);
+
+      // Recording reads the document first, in a transaction.
+      allow get: if resource == null
+                    ? canRead(patientOfId())
+                    : canRead(resource.data.patientId);
+
+      allow create: if canManageAlarms(request.resource.data.patientId)
+                    && doseShapeValid()
+                    && takenValid()
+                    && !('missedNotifiedAt' in request.resource.data);
+
+      // Only to add the taken fields, and only once.
+      allow update: if canManageAlarms(resource.data.patientId)
+                    && !('takenAt' in resource.data)
+                    && doseShapeValid()
+                    && takenValid()
+                    && request.resource.data.diff(resource.data).affectedKeys()
+                         .hasOnly(['takenAt', 'takenBy', 'takenByRole']);
+
+      allow delete: if false;
+    }
+
     // --------------------------------------------------------- auditLog
 
     match /auditLog/{logId} {
@@ -340,7 +403,8 @@ service cloud.firestore {
     // ------------------------------------------------- deny by default
     //
     // Covers the retired top-level devices, events, recordings,
-    // vitalsDaily and alerts collections.
+    // vitalsDaily and alerts collections, and accountDeletions (server
+    // only: the marker of a deletion that is still going).
 
     match /{document=**} {
       allow read, write: if false;

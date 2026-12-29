@@ -96,6 +96,64 @@ NotificationDetails alertNotificationDetails({required bool isArabic}) {
   );
 }
 
+/// A device notice for the patient while the app is not on the screen:
+/// check_patch only (patient_alert_screen.dart). An ordinary notification,
+/// not an alarm; pressing it only opens the app.
+abstract interface class DeviceNotifier {
+  static DeviceNotifier instance = PluginDeviceNotifier();
+
+  Future<void> show(PatientAlert alert, {required bool isArabic});
+}
+
+/// The patient's own text of the notice, as alertKinds has it.
+String deviceNoticeText(PatientAlert a, {required bool isArabic}) {
+  final k = alertKinds[a.kind];
+  if (k == null) return AlertStrings(isArabic).appName;
+  return isArabic ? k.patientAr : k.patientEn;
+}
+
+/// Its own channel, `munji_device`, at the default level: quieter than the
+/// alerts' (munji_alerts), and not switched off with the medicines'.
+NotificationDetails deviceNotificationDetails(
+    {required bool isArabic, String? body}) {
+  final t = AlertStrings(isArabic);
+  return NotificationDetails(
+    android: AndroidNotificationDetails(
+      'munji_device',
+      t.deviceChannel,
+      icon: 'ic_alert',
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+      styleInformation: body == null ? null : BigTextStyleInformation(body),
+    ),
+    iOS: const DarwinNotificationDetails(
+        presentBanner: true, presentList: true, presentSound: true),
+  );
+}
+
+class PluginDeviceNotifier implements DeviceNotifier {
+  static bool get _supported =>
+      LocalNotifications.isAndroid || LocalNotifications.isIos;
+
+  final _plugin = LocalNotifications.plugin;
+
+  /// The alert's own id, among the alerts' ids: one per notice, and the
+  /// patient's AlertNotifier.clear takes it away when the app is back. No
+  /// payload, so pressing it opens no alert screen.
+  @override
+  Future<void> show(PatientAlert alert, {required bool isArabic}) async {
+    if (!_supported) return;
+    await LocalNotifications.prepare();
+    final body = deviceNoticeText(alert, isArabic: isArabic);
+    await _plugin.show(
+      id: alertNotificationId(alert.eventId),
+      title: AlertStrings(isArabic).appName,
+      body: body,
+      notificationDetails: deviceNotificationDetails(isArabic: isArabic, body: body),
+    );
+  }
+}
+
 class PluginAlertNotifier implements AlertNotifier {
   static bool get _supported =>
       LocalNotifications.isAndroid || LocalNotifications.isIos;

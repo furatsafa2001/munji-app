@@ -14,7 +14,8 @@ import '../widgets/sos_bar.dart';
 import 'sos_screen.dart';
 
 /// Shows each alert of [PatientAlertFeed] over whatever the patient is
-/// doing, and as a notification too while the app is not on the screen. A
+/// doing, and as a notification too while the app is not on the screen
+/// (check_patch, which has no screen, as a quieter one of its own). A
 /// second alert that asks while the question is still open gets the same
 /// answer; one that comes after it closed asks again. An emergent one ends
 /// the question. Nothing covers the SOS screen; an alert waits until it
@@ -45,7 +46,9 @@ class _PatientAlertHostState extends State<PatientAlertHost>
     with WidgetsBindingObserver {
   late final StreamSubscription<PatientAlert> _sub;
   final _notifier = AlertNotifier.instance;
+  final _device = DeviceNotifier.instance;
   final _seen = <String>{};
+  final _deviceSeen = <String>{};
   final _waiting = <PatientAlert>[];
   PatientAlertSession? _top;
 
@@ -57,6 +60,11 @@ class _PatientAlertHostState extends State<PatientAlertHost>
       (a) {
         if (_take(a) && !_onScreen) {
           _quietly(() => _notifier.show(a, isArabic: widget.isArabic));
+        } else if (a.kind == 'check_patch' &&
+            !_onScreen &&
+            _deviceSeen.add(a.eventId)) {
+          // The patch: an ordinary notification, once, and no screen.
+          _quietly(() => _device.show(a, isArabic: widget.isArabic));
         }
       },
       onError: (Object e) => debugPrint('[alert] feed: $e'),
