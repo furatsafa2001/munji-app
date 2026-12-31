@@ -9,6 +9,7 @@ import '../l10n/alert_strings.dart';
 import '../services/account_service.dart';
 import '../services/ai_report_data.dart';
 import '../services/alert_service.dart';
+import '../services/articles_service.dart';
 import '../services/history_data.dart';
 import '../services/link_service.dart';
 import '../services/med_alarms.dart';
@@ -17,6 +18,7 @@ import '../theme/munji_theme.dart';
 import '../widgets/munji_widgets.dart';
 import '../widgets/open_screen.dart';
 import '../widgets/vitals.dart';
+import 'articles_screen.dart';
 import 'caregiver_alerts_screen.dart';
 import 'history_screen.dart';
 import 'meds_screen.dart';
@@ -237,20 +239,35 @@ class _CaregiverShellState extends State<CaregiverShell> {
 // ── home: the patients I look after ───────────────────────────────────────
 
 class CaregiverHomeScreen extends StatefulWidget {
-  CaregiverHomeScreen({super.key, required this.isArabic, LinkService? links})
-      : links = links ?? LinkService();
+  CaregiverHomeScreen({
+    super.key,
+    required this.isArabic,
+    LinkService? links,
+    this.uid,
+    this.account,
+    this.db,
+    this.articles,
+  }) : links = links ?? LinkService();
 
   final bool isArabic;
   final LinkService links;
+
+  /// The signed-in caregiver, their profile, the patients' devices and the
+  /// health articles; the app's own when null. For tests.
+  final String? uid;
+  final AccountService? account;
+  final FirebaseFirestore? db;
+  final ArticlesService? articles;
 
   @override
   State<CaregiverHomeScreen> createState() => _CaregiverHomeScreenState();
 }
 
 class _CaregiverHomeScreenState extends State<CaregiverHomeScreen> {
-  final _uid = FirebaseAuth.instance.currentUser!.uid;
+  late final String _uid = widget.uid ?? FirebaseAuth.instance.currentUser!.uid;
   late final Stream<List<CareLink>> _links = widget.links.forCaregiver(_uid);
-  late final Stream<Map<String, dynamic>?> _me = AccountService().watchProfile(_uid);
+  late final Stream<Map<String, dynamic>?> _me =
+      (widget.account ?? AccountService()).watchProfile(_uid);
 
   // One listener per patient, shared by the summary and the cards, so both
   // always agree.
@@ -270,7 +287,7 @@ class _CaregiverHomeScreenState extends State<CaregiverHomeScreen> {
     for (final id in ids) {
       _subs.putIfAbsent(
         id,
-        () => _deviceStream(id).listen(
+        () => _deviceStream(id, widget.db).listen(
           (d) {
             if (mounted) setState(() => _live[id] = PatientLive(d));
           },
@@ -353,6 +370,9 @@ class _CaregiverHomeScreenState extends State<CaregiverHomeScreen> {
                       const SizedBox(height: MunjiSpace.md),
                     ],
                   ],
+                  // Last, under the patient cards, whatever is above it.
+                  const SizedBox(height: MunjiSpace.md),
+                  HealthArticlesRow(isArabic: ar, service: widget.articles),
                 ],
               ),
             );

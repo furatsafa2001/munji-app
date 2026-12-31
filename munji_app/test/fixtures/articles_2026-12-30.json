@@ -1,0 +1,98 @@
+{
+ "updated": "2026-12-30",
+ "count": 7,
+ "language": "ar",
+ "articles": [
+  {
+   "id": "heart-attack-warning-signs",
+   "title": "علامات النوبة القلبية التي لا يجب تجاهلها",
+   "summary": "كيف تميّز أعراض النوبة القلبية، وما الذي تفعله في الدقائق الأولى حتى يصل الإسعاف.",
+   "category": "الطوارئ القلبية",
+   "image": "https://munji.co/assets/articles/heart-attack-warning-signs.jpg",
+   "image_width": 800,
+   "image_height": 450,
+   "url": "https://munji.co/articles/heart-attack-warning-signs.html",
+   "published": "2026-12-30",
+   "updated": "2026-12-30",
+   "reading_minutes": 4
+  },
+  {
+   "id": "atrial-fibrillation",
+   "title": "الرجفان الأذيني: ما هو ومتى تراجع الطبيب؟",
+   "summary": "تعريف مبسط بأشهر اضطرابات نظم القلب، أعراضه، ومتى يحتاج مراجعة عاجلة.",
+   "category": "اضطراب النظم",
+   "image": "https://munji.co/assets/articles/atrial-fibrillation.jpg",
+   "image_width": 800,
+   "image_height": 450,
+   "url": "https://munji.co/articles/atrial-fibrillation.html",
+   "published": "2026-12-30",
+   "updated": "2026-12-30",
+   "reading_minutes": 4
+  },
+  {
+   "id": "blood-pressure-numbers",
+   "title": "ضغط الدم والقلب: أرقام يجب أن تعرفها",
+   "summary": "ماذا يعني الرقمان في قراءة الضغط، ومتى تعتبر القراءة مرتفعة.",
+   "category": "نمط الحياة",
+   "image": "https://munji.co/assets/articles/blood-pressure-numbers.jpg",
+   "image_width": 800,
+   "image_height": 450,
+   "url": "https://munji.co/articles/blood-pressure-numbers.html",
+   "published": "2026-12-30",
+   "updated": "2026-12-30",
+   "reading_minutes": 3
+  },
+  {
+   "id": "heart-palpitations",
+   "title": "الخفقان: متى يكون طبيعياً ومتى يقلق؟",
+   "summary": "أسباب شائعة للخفقان، وعلامات تستوجب الفحص أو الاتصال بالإسعاف.",
+   "category": "اضطراب النظم",
+   "image": "https://munji.co/assets/articles/heart-palpitations.jpg",
+   "image_width": 800,
+   "image_height": 450,
+   "url": "https://munji.co/articles/heart-palpitations.html",
+   "published": "2026-12-30",
+   "updated": "2026-12-30",
+   "reading_minutes": 3
+  },
+  {
+   "id": "life-after-heart-attack",
+   "title": "الحياة بعد الجلطة القلبية: الأسابيع الأولى",
+   "summary": "العودة للنشاط، التأهيل القلبي، والأدوية بعد الخروج من المستشفى.",
+   "category": "بعد الجلطة",
+   "image": "https://munji.co/assets/articles/life-after-heart-attack.jpg",
+   "image_width": 800,
+   "image_height": 450,
+   "url": "https://munji.co/articles/life-after-heart-attack.html",
+   "published": "2026-12-30",
+   "updated": "2026-12-30",
+   "reading_minutes": 4
+  },
+  {
+   "id": "diabetes-and-heart",
+   "title": "السكري وصحة القلب: ما العلاقة؟",
+   "summary": "كيف يرفع السكري خطر أمراض القلب، وما الذي تقدر تتحكم فيه.",
+   "category": "نمط الحياة",
+   "image": "https://munji.co/assets/articles/diabetes-and-heart.jpg",
+   "image_width": 800,
+   "image_height": 450,
+   "url": "https://munji.co/articles/diabetes-and-heart.html",
+   "published": "2026-12-30",
+   "updated": "2026-12-30",
+   "reading_minutes": 3
+  },
+  {
+   "id": "ecg-vs-holter",
+   "title": "تخطيط القلب والهولتر: ما الفرق؟",
+   "summary": "متى يكفي تخطيط العيادة، ومتى يطلب الطبيب تسجيلاً أطول لنظم القلب.",
+   "category": "الفحوصات",
+   "image": "https://munji.co/assets/articles/ecg-vs-holter.jpg",
+   "image_width": 800,
+   "image_height": 450,
+   "url": "https://munji.co/articles/ecg-vs-holter.html",
+   "published": "2026-12-30",
+   "updated": "2026-12-30",
+   "reading_minutes": 3
+  }
+ ]
+}
