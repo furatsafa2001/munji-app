@@ -82,7 +82,7 @@ class MonitorService : Service() {
         return builder
             .setContentTitle(title)
             .setContentText(text)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_munji)
             .setContentIntent(pending)
             .setOngoing(true)
             .build()

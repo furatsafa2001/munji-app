@@ -69,6 +69,24 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
   fake_cloud_firestore: ^4.4.0
+  # Makes the launcher icons (dart run flutter_launcher_icons); not shipped.
+  flutter_launcher_icons: ^0.14.4
+
+# The launcher icons, from the two sources tool/make_brand_icons.py makes
+# out of the logo (assets/brand/logo-mark.png). Not app assets: only these
+# icons are built from them. No adaptive_icon_monochrome: Android 13 would
+# recolour the logo with the wallpaper's colours, and the brand guideline
+# allows no other colour for it.
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path_android: "assets/brand/icon_full.png"
+  image_path_ios: "assets/brand/icon_full.png"
+  remove_alpha_ios: true
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/brand/icon_foreground.png"
+  # The foreground is already drawn inside the safe zone (heart 60% tall).
+  adaptive_icon_foreground_inset: 0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
