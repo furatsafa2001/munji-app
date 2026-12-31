@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart' show openAppSettings
 
 import '../l10n/alert_strings.dart';
 import '../services/alert_service.dart';
+import '../services/articles_service.dart';
 import '../services/device_config.dart';
 import '../services/device_service.dart';
 import '../services/history_data.dart';
@@ -15,6 +16,7 @@ import '../theme/munji_theme.dart';
 import '../widgets/munji_widgets.dart';
 import '../widgets/open_screen.dart';
 import '../widgets/vitals.dart';
+import 'articles_screen.dart';
 import 'device_screen.dart';
 import 'history_screen.dart';
 import 'patient_alerts_screen.dart';
@@ -47,6 +49,7 @@ class HomeScreen extends StatefulWidget {
     this.uid,
     this.history,
     this.events,
+    this.articles,
   });
 
   final bool isArabic;
@@ -57,6 +60,9 @@ class HomeScreen extends StatefulWidget {
   final String? uid;
   final HistoryRepository? history;
   final AlertEvents? events;
+
+  /// The health articles; the app's own when null. For tests.
+  final ArticlesService? articles;
 
   /// Opens the 30-second ECG capture (the Monitor tab).
   final VoidCallback onOpenCapture;
@@ -290,6 +296,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(height: MunjiSpace.md),
             _captureCard(),
+            const SizedBox(height: MunjiSpace.md),
+            HealthArticlesRow(isArabic: ar, service: widget.articles),
           ],
         ),
       ),
